@@ -64,10 +64,15 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
             body_txt = page.evaluate("() => document.body.innerText")
             assert _EMOJI_RE.search(body_txt) is None
 
-            # 2. Default Generate panel: run PorousDiff AI · Carbon felt + save 3D volume (.ome.zarr.zip)
+            prev_tech = page.locator("#tech-telemetry-line").text_content() or ""
             page.locator("#run-generate-btn").click()
             page.wait_for_function(
-                "() => document.querySelector('#active-sample-subtitle')?.innerText.includes('PorousDiff Carbon Felt')",
+                """(prev) => {
+                    const tech = document.querySelector('#tech-telemetry-line')?.textContent || '';
+                    const sub = document.querySelector('#active-sample-subtitle')?.innerText || '';
+                    return tech !== '' && tech !== prev && sub.includes('PorousDiff Carbon Felt');
+                }""",
+                arg=prev_tech,
                 timeout=25000,
             )
             with page.expect_download(timeout=25000) as vol_dl:
@@ -235,16 +240,24 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
 
             eps_238, tau_238 = _read_eps_and_tau()
             assert 80.0 <= eps_238 <= 92.0 and 1.1 <= tau_238 <= 1.8
+            # Verify 26-connected solid electrical wiring > 0 on default 238 kPa felt (not 0.0000)
+            sig_238 = page.evaluate(
+                """() => {
+                    const rows = Array.from(document.querySelectorAll('#results-table tr'));
+                    const sr = rows.find(el => el.innerText.includes('Solid electrical wiring'));
+                    return parseFloat(sr?.querySelector('.metric-val')?.innerText || '0');
+                }"""
+            )
+            assert sig_238 > 0.002, f"Expected bridged 26-connected solid wiring on 238 kPa felt, got {sig_238}"
 
-            # Verify monotonic compression trend across 68 -> 238 -> 451 kPa at default 48^3
-            page.locator("#inp-kpa").fill("68")
-            page.locator("#btn-run-gen").click()
-            page.wait_for_timeout(150)
+            # Verify XCT quick-select load pills & monotonic compression trend across 68 -> 238 -> 451 kPa at 48^3
+            page.locator("[data-kpa-pill='68']").click()
+            page.wait_for_timeout(200)
             eps_68, tau_68 = _read_eps_and_tau()
+            assert page.locator("#inp-kpa").input_value() == "68"
 
-            page.locator("#inp-kpa").fill("451")
-            page.locator("#btn-run-gen").click()
-            page.wait_for_timeout(150)
+            page.locator("[data-kpa-pill='451']").click()
+            page.wait_for_timeout(200)
             eps_451, tau_451 = _read_eps_and_tau()
             assert eps_68 > eps_238 > eps_451, f"Non-monotonic porosity: {eps_68}, {eps_238}, {eps_451}"
             assert tau_68 < tau_238 < tau_451, f"Non-monotonic tortuosity: {tau_68}, {tau_238}, {tau_451}"
@@ -252,7 +265,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             # Guide exercises: un-mocked cube -> tau == 1.000 + sidebar sync; cathode -> ~36% pore
             page.locator("#top-nav [data-tab='guide']").click()
             page.locator("button[data-preset='cube']").click()
-            page.wait_for_timeout(150)
+            page.wait_for_timeout(200)
             eps_cube, tau_cube = _read_eps_and_tau()
             assert eps_cube == pytest.approx(100.0, abs=0.1)
             assert tau_cube == pytest.approx(1.0, abs=0.002)
@@ -261,7 +274,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             assert "τ = 1.000" in page.locator("#guide-cards").inner_text()
 
             page.locator("button[data-preset='cathode']").click()
-            page.wait_for_timeout(200)
+            page.wait_for_timeout(220)
             eps_cath, _ = _read_eps_and_tau()
             assert 34.5 <= eps_cath <= 37.5, f"Expected ~36% cathode porosity, got {eps_cath}%"
 
@@ -281,16 +294,33 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             assert 0.03 <= lit_3d <= 0.75, f"Expected 3D projection, got lit_3d={lit_3d:.3f}"
             page.locator("#top-nav [data-tab='slices']").click()
 
-            # Switch to X-ray Scans -> verify nlm25 dendritic electrode Otsu split is NOT 100% solid
+            # Switch to X-ray Scans -> verify nlm25 dendritic split AND dls_i13 non-electrode Carman-Kozeny estimates
             page.locator("#source-bar").get_by_text("X-ray Scans").click()
             page.locator("#xray-ds").select_option("nlm25")
             page.wait_for_timeout(250)
             page.locator("#btn-sim-roi").click()
-            page.wait_for_timeout(250)
+            page.wait_for_timeout(300)
             eps_nlm, tau_nlm = _read_eps_and_tau()
             assert 15.0 <= eps_nlm <= 55.0 and 1.5 <= tau_nlm <= 8.0, (
                 f"Expected physical nlm25 dendritic split, got eps={eps_nlm}%, tau={tau_nlm}"
             )
+
+            page.locator("#xray-ds").select_option("dls_i13")
+            page.wait_for_timeout(250)
+            page.locator("#btn-sim-roi").click()
+            page.wait_for_timeout(450)
+            eps_i13, tau_i13 = _read_eps_and_tau()
+            assert 45.0 <= eps_i13 <= 65.0 and 1.5 <= tau_i13 <= 4.5
+            assert "Analytic porous-bed estimates" in page.locator("#right-analytic-heading").inner_text()
+            assert "Carman–Kozeny" in page.locator("#analytic-table").inner_text()
+            assert "NMC811" not in page.locator("#right-dis-title").inner_text()
+
+            # Verify Compare -> Simulated 3D runs mode
+            page.locator("#top-nav [data-tab='compare']").click()
+            page.locator("input[name='cmpMode'][value='sim']").check()
+            page.wait_for_timeout(150)
+            assert "τ =" in page.locator("#cmp-left-cap").inner_text()
+            page.locator("#top-nav [data-tab='slices']").click()
 
             # Verify spec-compliant float32 non-cubic .npy upload & corrupt .npy error message
             page.locator("#source-bar").get_by_text("Upload").click()
