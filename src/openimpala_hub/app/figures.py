@@ -580,10 +580,32 @@ def build_3d_isosurface_figure(
         )
 
     if not traces:
-        return empty_placeholder_figure(
-            "No solid phase surfaces inside current clip box (open domain or empty clip range).",
-            height=height,
-            dark_mode=True,
+        lx, ly, lz = nx * dx_um, ny * dy_um, nz * dz_um
+        traces.append(
+            _wireframe_box_trace(
+                ((0.0, lz), (0.0, ly), (0.0, lx)),
+                name="Open Pore Channel (ε = 100%, τ = 1.000)",
+                color="#38BDF8",
+            )
+        )
+        sx_pts: list[float | None] = []
+        sy_pts: list[float | None] = []
+        sz_pts: list[float | None] = []
+        for frac_y in (0.25, 0.5, 0.75):
+            for frac_x in (0.25, 0.5, 0.75):
+                sx_pts.extend([frac_x * lx, frac_x * lx, None])
+                sy_pts.extend([frac_y * ly, frac_y * ly, None])
+                sz_pts.extend([0.0, lz, None])
+        traces.append(
+            go.Scatter3d(
+                x=sx_pts,
+                y=sy_pts,
+                z=sz_pts,
+                mode="lines",
+                name="Straight Z Ion Streamlines (|J| = 1.0)",
+                line={"color": "#00f5d4", "width": 4},
+                showlegend=True,
+            )
         )
 
     axis_color = "#E5DADA" if dark_mode else "#cbd5e1"

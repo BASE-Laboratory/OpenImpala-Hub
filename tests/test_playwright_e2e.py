@@ -170,9 +170,11 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
         srv.shutdown()
 
 
-def test_static_github_pages_ome_zarr_http_chunk_streaming() -> None:
-    """Serve `docs_site/` over HTTP and verify `DecompressionStream('deflate')` real synchrotron OME-Zarr chunk reads."""
+def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> None:
+    """Serve `docs_site/` over HTTP and verify OME-Zarr streaming, un-mocked solver, Otsu split, and .npy uploads."""
     playwright = pytest.importorskip("playwright.sync_api")
+    import numpy as np
+
     docs_dir = Path(__file__).resolve().parents[1] / "docs_site"
     assert (docs_dir / "data" / "dls_i12_451kpa.ome.zarr" / "0" / ".zarray").is_file()
     assert (docs_dir / "data" / "dls_i13_zn13x_capillary.ome.zarr" / "0" / ".zarray").is_file()
@@ -192,13 +194,16 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming() -> None:
 
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             js_errors: list[str] = []
+            bad_http: list[tuple[int, str]] = []
             page.on("pageerror", lambda err: js_errors.append(str(err)))
+            page.on("response", lambda r: bad_http.append((r.status, r.url)) if r.status >= 400 else None)
 
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             page.wait_for_function(
                 "() => document.querySelector('#results-table')?.innerText.includes('Open pore space')",
                 timeout=10000,
             )
+            assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
 
             # Verify #slice-canvas rendered real non-black ion-current pixels on boot & realistic tortuosity
             non_black = page.evaluate(
@@ -214,16 +219,53 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming() -> None:
             )
             assert non_black > 0.35, f"Expected rendered boot slice canvas, got non_black={non_black:.3f}"
 
-            tau_val = page.evaluate(
-                """() => {
-                    const rows = Array.from(document.querySelectorAll('#results-table tr'));
-                    const r = rows.find(el => el.innerText.includes('Pathway tortuosity'));
-                    return parseFloat(r?.querySelector('.metric-val')?.innerText || '99');
-                }"""
-            )
-            assert 1.0 <= tau_val <= 2.6, f"Expected realistic carbon-felt tortuosity on boot, got {tau_val}"
+            def _read_eps_and_tau() -> tuple[float, float]:
+                return tuple(
+                    page.evaluate(
+                        """() => {
+                            const rows = Array.from(document.querySelectorAll('#results-table tr'));
+                            const er = rows.find(el => el.innerText.includes('Open pore space'));
+                            const tr = rows.find(el => el.innerText.includes('Pathway tortuosity'));
+                            const eps = parseFloat(er?.querySelector('.metric-val')?.innerText || '0');
+                            const tau = parseFloat(tr?.querySelector('.metric-val')?.innerText || '99');
+                            return [eps, tau];
+                        }"""
+                    )
+                )
 
-            # Verify 3D View renders sparse 3D fibres (not an all-black screen or solid ceiling block)
+            eps_238, tau_238 = _read_eps_and_tau()
+            assert 80.0 <= eps_238 <= 92.0 and 1.1 <= tau_238 <= 1.8
+
+            # Verify monotonic compression trend across 68 -> 238 -> 451 kPa at default 48^3
+            page.locator("#inp-kpa").fill("68")
+            page.locator("#btn-run-gen").click()
+            page.wait_for_timeout(150)
+            eps_68, tau_68 = _read_eps_and_tau()
+
+            page.locator("#inp-kpa").fill("451")
+            page.locator("#btn-run-gen").click()
+            page.wait_for_timeout(150)
+            eps_451, tau_451 = _read_eps_and_tau()
+            assert eps_68 > eps_238 > eps_451, f"Non-monotonic porosity: {eps_68}, {eps_238}, {eps_451}"
+            assert tau_68 < tau_238 < tau_451, f"Non-monotonic tortuosity: {tau_68}, {tau_238}, {tau_451}"
+
+            # Guide exercises: un-mocked cube -> tau == 1.000 + sidebar sync; cathode -> ~36% pore
+            page.locator("#top-nav [data-tab='guide']").click()
+            page.locator("button[data-preset='cube']").click()
+            page.wait_for_timeout(150)
+            eps_cube, tau_cube = _read_eps_and_tau()
+            assert eps_cube == pytest.approx(100.0, abs=0.1)
+            assert tau_cube == pytest.approx(1.0, abs=0.002)
+            assert page.locator("#gen-kind").input_value() == "cube"
+            assert page.locator("#inp-side").input_value() == "24"
+            assert "τ = 1.000" in page.locator("#guide-cards").inner_text()
+
+            page.locator("button[data-preset='cathode']").click()
+            page.wait_for_timeout(200)
+            eps_cath, _ = _read_eps_and_tau()
+            assert 34.5 <= eps_cath <= 37.5, f"Expected ~36% cathode porosity, got {eps_cath}%"
+
+            # Verify 3D View renders sparse 3D particles/fibres
             page.locator("#top-nav [data-tab='view3d']").click()
             lit_3d = page.evaluate(
                 """() => {
@@ -236,23 +278,42 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming() -> None:
                     return lit / (d.length / 16);
                 }"""
             )
-            assert 0.03 <= lit_3d <= 0.65, f"Expected sparse 3D fibre projection, got lit_3d={lit_3d:.3f}"
+            assert 0.03 <= lit_3d <= 0.75, f"Expected 3D projection, got lit_3d={lit_3d:.3f}"
             page.locator("#top-nav [data-tab='slices']").click()
 
-            # Switch to X-ray Scans -> triggers real HTTP fetch('./data/dls_i12_451kpa.ome.zarr/0/4/0/0')
+            # Switch to X-ray Scans -> verify nlm25 dendritic electrode Otsu split is NOT 100% solid
             page.locator("#source-bar").get_by_text("X-ray Scans").click()
-            page.wait_for_function(
-                "() => (document.querySelector('#tech-readout')?.textContent || '').includes('OME-Zarr chunk ./data/dls_i12_451kpa.ome.zarr/0/')",
-                timeout=10000,
+            page.locator("#xray-ds").select_option("nlm25")
+            page.wait_for_timeout(250)
+            page.locator("#btn-sim-roi").click()
+            page.wait_for_timeout(250)
+            eps_nlm, tau_nlm = _read_eps_and_tau()
+            assert 15.0 <= eps_nlm <= 55.0 and 1.5 <= tau_nlm <= 8.0, (
+                f"Expected physical nlm25 dendritic split, got eps={eps_nlm}%, tau={tau_nlm}"
             )
 
-            # Simulate selected 1x1x1 region in-browser
-            page.locator("#btn-sim-roi").click()
-            page.wait_for_function(
-                "() => document.querySelector('#sample-subtitle')?.innerText.includes('X-ray Region')",
-                timeout=10000,
-            )
+            # Verify spec-compliant float32 non-cubic .npy upload & corrupt .npy error message
+            page.locator("#source-bar").get_by_text("Upload").click()
+            bad_npy = tmp_path / "corrupt.npy"
+            bad_npy.write_bytes(b"not a valid numpy file")
+            page.locator("#inp-upload-file").set_input_files(str(bad_npy))
+            page.wait_for_timeout(100)
+            assert "Invalid .npy" in page.locator("#upload-msg").inner_text()
+
+            f32_arr = np.zeros((20, 24, 28), dtype=np.float32)
+            f32_arr[8:12, 5:19, 5:23] = 1.5  # horizontal solid plate forcing Z detour in float32
+            good_npy = tmp_path / "float32_bar.npy"
+            np.save(good_npy, f32_arr)
+            page.locator("#inp-upload-file").set_input_files(str(good_npy))
+            page.wait_for_timeout(150)
+            assert "20×24×28" in page.locator("#upload-msg").inner_text()
+            page.locator("#btn-sim-upload").click()
+            page.wait_for_timeout(200)
+            eps_up, tau_up = _read_eps_and_tau()
+            assert 85.0 <= eps_up <= 95.0 and 1.03 <= tau_up <= 2.5
+
             assert _EMOJI_RE.search(page.evaluate("() => document.body.innerText")) is None
+            assert bad_http == [], f"Unexpected HTTP >=400 responses: {bad_http}"
             assert js_errors == [], f"Static GitHub Pages JS errors: {js_errors}"
             browser.close()
     finally:

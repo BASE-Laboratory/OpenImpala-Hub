@@ -260,53 +260,89 @@ def parse_campaign_json(raw_text: str) -> list[dict[str, Any]]:
 def evaluate_teaching_lab_progress(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Evaluate completion status of the 4 interactive image-based modelling exercises."""
     items = list(history or [])
-    has_cube = any(
-        h.get("source_kind") == "open_cube"
-        and abs(float(h.get("porosity", 0.0)) - 1.0) < 1e-3
-        and h.get("tau_z") is not None
-        and abs(float(h["tau_z"]) - 1.0) < 1e-2
-        for h in items
+    cube_run = next(
+        (
+            h
+            for h in reversed(items)
+            if h.get("source_kind") == "open_cube"
+            and abs(float(h.get("porosity", 0.0)) - 1.0) < 1e-3
+            and h.get("tau_z") is not None
+            and abs(float(h["tau_z"]) - 1.0) < 1e-2
+        ),
+        None,
     )
-    has_bruggeman = any(
-        h.get("source_kind") in ("benchmark_dataset", "overlapping_spheres", "gaussian_blobs")
-        and h.get("tau_z") is not None
-        and float(h["tau_z"]) > max(float(h.get("porosity", 1.0)), 0.05) ** (-0.5)
-        for h in items
+    brug_run = next(
+        (
+            h
+            for h in reversed(items)
+            if h.get("source_kind") in ("benchmark_dataset", "overlapping_spheres", "gaussian_blobs")
+            and h.get("tau_z") is not None
+            and float(h["tau_z"]) > max(float(h.get("porosity", 1.0)), 0.05) ** (-0.5)
+        ),
+        None,
     )
-    felt_loads = {
-        round(float(h.get("clamping_kpa", 0.0)), 1)
-        for h in items
-        if h.get("source_kind") in ("carbon_felt", "porousdiff_gallery")
-    }
+    felt_runs = [
+        h for h in items if h.get("source_kind") in ("carbon_felt", "porousdiff_gallery")
+    ]
+    felt_loads = {round(float(h.get("clamping_kpa", 0.0)), 1) for h in felt_runs}
     has_sweep = len(felt_loads) >= 4
-    has_high_rate_diff = any(
-        h.get("limiting_c_rate") is not None and float(h["limiting_c_rate"]) < 4.0
-        for h in items
+    best_felt = (
+        min(felt_runs, key=lambda h: float(h.get("r_cell") or 999.0))
+        if felt_runs
+        else None
+    )
+    high_rate_run = next(
+        (
+            h
+            for h in reversed(items)
+            if h.get("limiting_c_rate") is not None and float(h["limiting_c_rate"]) < 4.0
+        ),
+        None,
     )
 
     return [
         {
             "step": "Exercise 1",
             "title": "Straight-channel sanity check",
-            "passed": has_cube,
+            "passed": cube_run is not None,
+            "measured": (
+                f"Measured: ε = {float(cube_run['porosity']) * 100:.1f}% · τ = {float(cube_run['tau_z']):.3f} · D_eff = {float(cube_run.get('d_eff_z', 1.0)) * 100:.1f}%"
+                if cube_run
+                else None
+            ),
             "description": "Run an unobstructed open cube (100% pore space) and confirm pathway tortuosity equals 1.000 along every axis.",
         },
         {
             "step": "Exercise 2",
             "title": "Detours around spherical particles",
-            "passed": has_bruggeman,
+            "passed": brug_run is not None,
+            "measured": (
+                f"Measured: ε = {float(brug_run['porosity']) * 100:.1f}% · τ = {float(brug_run['tau_z']):.3f} (Bruggeman ε^-0.5 = {float(brug_run['porosity']) ** (-0.5):.3f})"
+                if brug_run
+                else None
+            ),
             "description": "Simulate a 3D sphere pack or foam and see how real pore bottlenecks exceed the textbook Bruggeman approximation.",
         },
         {
             "step": "Exercise 3",
             "title": "Compression trade-off sweep",
             "passed": has_sweep,
+            "measured": (
+                f"Measured: {len(felt_loads)} loads tested · Lowest R_cell = {float(best_felt.get('r_cell', 0.0)):.3f} at {float(best_felt.get('clamping_kpa', 0.0)):.0f} kPa"
+                if (has_sweep and best_felt)
+                else None
+            ),
             "description": "Evaluate at least 4 compression loads on carbon felt to find the sweet spot between solid contact and open pores.",
         },
         {
             "step": "Exercise 4",
             "title": "Fast-charge salt depletion",
-            "passed": has_high_rate_diff,
+            "passed": high_rate_run is not None,
+            "measured": (
+                f"Measured: τ = {float(high_rate_run.get('tau_z') or 0.0):.3f} · Max fast-charge = {float(high_rate_run['limiting_c_rate']):.2f}C ({high_rate_run.get('label', 'sample')})"
+                if high_rate_run
+                else None
+            ),
             "description": "Inspect a dense or compressed electrode where high tortuosity limits fast charging below 4C.",
         },
     ]
@@ -494,17 +530,58 @@ def register_callbacks(app: Dash, registry: RunRegistry) -> None:
             right_style,
         )
 
-    # ── 4. Open Selected X-ray Region Directly in 3D View ──
+    # ── 4. Open Selected X-ray Region in 3D View or Jump to Guide ──
     @app.callback(
         Output("main-view-tabs", "value"),
         Output("vol-source-dropdown", "value"),
         Input("open-roi-3d-btn", "n_clicks"),
+        Input("intro-guide-btn", "n_clicks"),
         prevent_initial_call=True,
     )
-    def _open_roi_in_3d(n_clicks: int):
-        if not n_clicks:
+    def _open_roi_or_guide(n_3d: int, n_guide: int):
+        if ctx.triggered_id == "intro-guide-btn" and n_guide:
+            return "tab-guide", no_update
+        if not n_3d:
             raise PreventUpdate
         return "tab-3d", "xray_roi"
+
+    # ── 4b. Keep Left-Sidebar Controls Synced with Loaded Active Run ──
+    @app.callback(
+        Output("source-kind-dropdown", "value"),
+        Output("grid-size-dropdown", "value"),
+        Output("voxel-um-input", "value"),
+        Output("clamping-kpa-slider", "value"),
+        Output("porosity-slider", "value"),
+        Input("active-run-id-store", "data"),
+        State("run-history-store", "data"),
+        prevent_initial_call=True,
+    )
+    def _sync_sidebar_to_active_run(run_id: str | None, history: list[dict] | None):
+        run = registry.get_or_rehydrate(run_id, history)
+        if run is None:
+            raise PreventUpdate
+        s = run.summary
+        ms_dict = s.microstructure_spec or {}
+        allowed_kinds = {
+            "porousdiff_gallery",
+            "two_phase_xct",
+            "carbon_felt",
+            "multiphase_electrode",
+            "overlapping_spheres",
+            "gaussian_blobs",
+            "benchmark_dataset",
+            "open_cube",
+        }
+        sk_out = s.source_kind if s.source_kind in allowed_kinds else no_update
+        max_dim = int(max(s.shape_zyx))
+        valid_sides = [24, 32, 48, 64, 80, 96]
+        side_out = min(valid_sides, key=lambda v: abs(v - max_dim))
+        vox_out = round(float(s.voxel_size_um_zyx[2]), 3)
+        kpa_val = float(ms_dict.get("clamping_kpa", 238.0))
+        kpa_out = kpa_val if s.source_kind in ("porousdiff_gallery", "carbon_felt") else no_update
+        eps_val = float(ms_dict.get("porosity", s.porosity))
+        eps_out = round(eps_val, 2) if 0.25 <= eps_val <= 0.88 else no_update
+        return sk_out, side_out, vox_out, kpa_out, eps_out
 
     # ── 5. New Random Seed & Control Readouts ──
     @app.callback(
@@ -841,7 +918,7 @@ def register_callbacks(app: Dash, registry: RunRegistry) -> None:
             return (
                 no_update,
                 no_update,
-                "xray" if sample_mode == "xray" else "sim",
+                "xray" if sample_mode == "xray" else ("sim" if sample_mode == "generate" else no_update),
             )
 
         opts = set(phys_opts or [])
@@ -1743,6 +1820,20 @@ def register_callbacks(app: Dash, registry: RunRegistry) -> None:
                             ],
                         ),
                         html.Div(st["description"], className="helper-copy"),
+                        (
+                            html.Div(
+                                st["measured"],
+                                className="mono",
+                                style={
+                                    "marginTop": "6px",
+                                    "fontSize": "11.5px",
+                                    "fontWeight": "600",
+                                    "color": "var(--accent)",
+                                },
+                            )
+                            if st.get("measured")
+                            else None
+                        ),
                     ],
                 )
             )

@@ -75,7 +75,7 @@ def _info_popover(text: str, *, flip: bool = False) -> html.Details:
 def _generator_options() -> list[dict]:
     gallery = list_porousdiff_gallery()
     pd_label = (
-        f"DLS I12 / PorousDiff · Carbon felt ({len(gallery)} XCT scans)"
+        "DLS I12 / PorousDiff · Carbon felt (2× binned, 3.2 µm)"
         if gallery
         else "PorousDiff AI · Carbon felt"
     )
@@ -262,6 +262,27 @@ def build_hub_layout(registry: RunRegistry) -> html.Div:
                     ),
                 ],
             ),
+            # ── Newcomer 2-Sentence Orientation Strip ──
+            html.Div(
+                className="hub-intro-bar",
+                children=[
+                    html.Span(
+                        [
+                            html.Strong("OpenImpala"),
+                            " simulates steady-state 3D ion diffusion, pathway tortuosity (τ), and battery fast-charge limits directly inside X-ray tomograms of porous electrodes. ",
+                            "Pre-loaded below is real Diamond Light Source I12 carbon felt (Z = top ion inlet → bottom outlet); switch to ",
+                            html.Strong("X-ray Scans"),
+                            " for raw 1.6 µm stacks or start with the guided checks.",
+                        ]
+                    ),
+                    html.Button(
+                        "New here? Open the 4-step Guide →",
+                        id="intro-guide-btn",
+                        className="intro-link-btn",
+                        n_clicks=0,
+                    ),
+                ],
+            ),
             # ── Main 3-Column Stage ──
             html.Main(
                 id="hub-stage-grid",
@@ -374,6 +395,8 @@ def build_hub_layout(registry: RunRegistry) -> html.Div:
                                                     dcc.Dropdown(
                                                         id="grid-size-dropdown",
                                                         options=[
+                                                            {"label": "24 x 24 x 24", "value": 24},
+                                                            {"label": "32 x 32 x 32", "value": 32},
                                                             {"label": "48 x 48 x 48", "value": 48},
                                                             {"label": "64 x 64 x 64", "value": 64},
                                                             {"label": "80 x 80 x 80", "value": 80},
