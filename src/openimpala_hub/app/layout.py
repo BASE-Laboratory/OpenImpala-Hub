@@ -349,7 +349,7 @@ def build_hub_layout(registry: RunRegistry) -> html.Div:
                                                 id="clamping-kpa-slider",
                                                 min=0,
                                                 max=500,
-                                                step=10,
+                                                step=1,
                                                 value=238,
                                                 marks={0: "0", 68: "68", 238: "238", 451: "451"},
                                             ),

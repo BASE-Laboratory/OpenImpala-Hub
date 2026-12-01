@@ -76,16 +76,17 @@
       padding: 8px 13px; border: 1.5px solid var(--rule-strong); border-radius: 0;
       background: transparent; color: var(--ink-primary); cursor: pointer;
     }
-    .btn:hover { background: var(--bg-elevated); }
+    .btn:hover:not([disabled]) { background: var(--bg-elevated); }
+    .btn[disabled] { opacity: 0.65; cursor: progress; }
     .btn-primary {
       width: 100%; padding: 10px 14px;
       background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg);
     }
-    .btn-primary:hover { opacity: 0.92; background: var(--cta-bg); }
+    .btn-primary:hover:not([disabled]) { opacity: 0.92; background: var(--cta-bg); }
     .btn-subtle { border: none; color: var(--ink-muted); font-size: 11.5px; }
     .hub-stage {
-      flex: 1; padding: 20px 34px 28px;
-      display: grid; grid-template-columns: 304px minmax(0, 1fr) 400px; gap: 32px; align-items: start;
+      flex: 1; padding: 18px 34px 24px;
+      display: grid; grid-template-columns: 304px minmax(0, 1fr) 400px; gap: 30px; align-items: start;
     }
     .hub-stage.wide { grid-template-columns: 304px minmax(0, 1fr); }
     @media (max-width: 1180px) {
@@ -93,13 +94,19 @@
       .hub-right { grid-column: 1 / -1; }
     }
     @media (max-width: 840px) {
-      .hub-topbar, .hub-stage { padding-left: 16px; padding-right: 16px; }
+      .hub-topbar { padding: 8px 14px; gap: 8px; }
+      .hub-brand { font-size: 12.5px; letter-spacing: 0.06em; gap: 8px; }
+      .hub-brand img { height: 28px; }
+      .hub-nav { gap: 12px; width: 100%; order: 3; padding-top: 4px; border-top: 1px solid var(--rule-soft); }
+      .nav-tab { font-size: 11px; padding: 4px 1px; letter-spacing: 0.06em; }
+      .hub-actions .btn { padding: 6px 9px; font-size: 11px; }
+      .hub-stage { padding: 14px 16px 24px; gap: 22px; }
       .hub-stage, .hub-stage.wide { grid-template-columns: 1fr; }
     }
     .sec-heading {
       font-family: "Raleway", sans-serif; font-weight: 700; font-size: 16px;
       border-top: 1px solid var(--rule-soft); border-bottom: 1px solid var(--rule-strong);
-      padding: 7px 0; margin-bottom: 13px;
+      padding: 6px 0; margin-bottom: 11px;
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
     .source-bar {
@@ -121,6 +128,17 @@
       background: var(--well-bg); color: var(--ink-primary); font-family: inherit; font-size: 12px;
     }
     input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .kpa-pills { display: flex; gap: 6px; margin-top: 5px; }
+    .kpa-pill {
+      flex: 1; padding: 3px 4px; font-family: "IBM Plex Mono", monospace; font-size: 10.5px; font-weight: 600;
+      border: 1px solid var(--rule-strong); background: var(--well-bg); color: var(--ink-primary); cursor: pointer;
+    }
+    .kpa-pill.active { background: var(--accent); color: #FFFFFF; border-color: var(--accent); }
+    html[data-theme="dark"] .kpa-pill.active { color: #111111; }
+    .slider-ticks {
+      display: flex; justify-content: space-between; font-family: "IBM Plex Mono", monospace;
+      font-size: 10px; color: var(--ink-muted); margin-top: -2px; margin-bottom: 6px;
+    }
     .micrograph-wrap { display: flex; flex-direction: column; align-items: center; }
     .slice-toolbar {
       width: 100%; max-width: 660px; margin-bottom: 10px; padding-bottom: 8px;
@@ -135,9 +153,9 @@
       width: 100%; max-width: 660px; margin-top: 8px;
       display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--ink-muted);
     }
-    .results-table { width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12.5px; }
+    .results-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 12.5px; }
     .results-table tr { border-bottom: 1px solid var(--rule-soft); }
-    .results-table td { padding: 6.5px 2px; vertical-align: top; }
+    .results-table td { padding: 5.5px 2px; vertical-align: top; }
     .metric-name { font-weight: 600; }
     .metric-hint { display: block; font-size: 10.5px; color: var(--ink-muted); margin-top: 1px; }
     .metric-val { text-align: right; font-family: "IBM Plex Mono", monospace; font-weight: 600; color: var(--accent); white-space: nowrap; }
@@ -160,21 +178,27 @@
     .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
     @media (max-width: 860px) { .compare-grid { grid-template-columns: 1fr; } }
     .guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    @media (max-width: 680px) { .guide-grid { grid-template-columns: 1fr; } }
     .guide-card { border-top: 1px solid var(--rule-soft); border-bottom: 1.5px solid var(--rule-strong); padding: 12px 0; }
     .tag { font-family: "IBM Plex Mono", monospace; font-size: 10.5px; font-weight: 600; padding: 2px 6px; border: 1px solid var(--rule-strong); }
     .tag.done { background: #0035F5; color: #FFFFFF; border-color: #0035F5; }
     .dropzone { border: 1.5px dashed var(--rule-strong); background: var(--well-bg); padding: 14px 10px; text-align: center; cursor: pointer; margin-bottom: 10px; }
     .hub-intro-bar {
-      padding: 9px 34px; border-bottom: 1px solid var(--rule-soft); background: var(--bg-elevated);
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 8px 34px; border-bottom: 1px solid var(--rule-soft); background: var(--bg-elevated);
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
       font-size: 12px; line-height: 1.45;
     }
-    @media (max-width: 860px) { .hub-intro-bar { padding: 8px 16px; } }
+    @media (max-width: 860px) { .hub-intro-bar { padding: 8px 16px; flex-wrap: wrap; } }
     .intro-link-btn {
       background: none; border: none; padding: 0; color: var(--accent);
       font-family: "Montserrat", sans-serif; font-size: 12px; font-weight: 700;
       text-decoration: underline; cursor: pointer; white-space: nowrap;
     }
+    .intro-dismiss-btn {
+      background: transparent; border: 1px solid var(--rule-soft); color: var(--ink-muted);
+      width: 22px; height: 22px; line-height: 1; font-size: 14px; cursor: pointer; flex-shrink: 0;
+    }
+    .intro-dismiss-btn:hover { color: var(--ink-primary); border-color: var(--rule-strong); }
     .scale-note { font-size: 11px; color: var(--ink-muted); line-height: 1.4; margin: -4px 0 10px; }
     .hidden { display: none !important; }
   </style>
@@ -201,8 +225,11 @@
   </header>
 
   <div class="hub-intro-bar" id="intro-bar">
-    <span><strong>OpenImpala</strong> simulates steady-state 3D ion diffusion, pathway tortuosity (τ), and battery fast-charge limits directly inside X-ray tomograms of porous electrodes. Pre-loaded below is real Diamond Light Source I12 carbon felt (Z = top ion inlet → bottom outlet); switch to <strong>X-ray Scans</strong> for raw 1.6 µm stacks or run a guided check.</span>
-    <button class="intro-link-btn" id="intro-guide-btn" type="button">New here? Open the 4-step Guide →</button>
+    <span><strong>OpenImpala</strong> simulates steady-state 3D ion diffusion, pathway tortuosity (τ), and battery fast-charge limits directly inside X-ray tomograms of porous media. Pre-loaded below is real Diamond Light Source I12 carbon felt (Z = top inlet → bottom outlet); switch to <strong>X-ray Scans</strong> for raw 1.6 µm stacks or run a guided check.</span>
+    <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+      <button class="intro-link-btn" id="intro-guide-btn" type="button">New here? Open the 4-step Guide →</button>
+      <button class="intro-dismiss-btn" id="intro-dismiss-btn" type="button" title="Dismiss banner" aria-label="Dismiss orientation banner">&times;</button>
+    </div>
   </div>
 
   <main class="hub-stage" id="stage-grid">
@@ -234,10 +261,15 @@
             <option value="cube">Straight-channel test cube (exact check)</option>
           </select>
         </div>
-        <div class="scale-note" id="gen-scale-note">2×2×2 binned DLS I12 synchrotron subvolumes (3.2 µm/px). Sub-boxes (154–205 µm) are smaller than the ~400 µm carbon-felt REV, so local fibre mats shift τ slightly with crop size while full-volume D_eff drops monotonically (87% → 60% → 55%).</div>
+        <div class="scale-note" id="gen-scale-note">2×2×2 binned DLS I12 synchrotron subvolumes (3.2 µm/px). Effective diffusivity D_eff drops monotonically with load (89% → 66% → 51% at 48³; 87% → 59% → 55% at 64³), while local τ reflects fibre-mat stratification within sub-REV (&lt;400 µm) crops.</div>
         <div class="field" id="field-kpa">
           <div class="field-head"><span>Compression load</span><span class="readout" id="lbl-kpa">238 kPa</span></div>
-          <input type="range" id="inp-kpa" min="0" max="500" step="10" value="238" />
+          <input type="range" id="inp-kpa" min="0" max="500" step="1" value="238" />
+          <div class="kpa-pills" id="kpa-pills">
+            <button type="button" class="kpa-pill" data-kpa-pill="68">68 kPa XCT</button>
+            <button type="button" class="kpa-pill active" data-kpa-pill="238">238 kPa XCT</button>
+            <button type="button" class="kpa-pill" data-kpa-pill="451">451 kPa XCT</button>
+          </div>
         </div>
         <div class="field hidden" id="field-eps">
           <div class="field-head"><span>Target pore space</span><span class="readout" id="lbl-eps">76%</span></div>
@@ -270,8 +302,8 @@
         <div class="field">
           <div class="field-head"><span>Dataset</span></div>
           <select id="xray-ds">
-            <option value="dls_i12">DLS I12 Virgin Carbon Felt (native 1.6 µm/px)</option>
-            <option value="dls_i13">DLS I13-2 Zeolite 13X Capillary + Ruby (3.25 µm/px)</option>
+            <option value="dls_i12">DLS I12 · Carbon Felt (1.6 µm/px)</option>
+            <option value="dls_i13">DLS I13-2 · Zeolite 13X + Ruby (3.25 µm/px)</option>
             <option value="nlm25">Dendritic Electrode Micro-CT (nlm25, 2.0 µm/px)</option>
           </select>
         </div>
@@ -387,11 +419,13 @@
 
       <!-- COMPARE -->
       <div id="view-compare" class="hidden">
-        <div class="sec-heading">
-          <span>Side-by-side DLS I12 synchrotron compression comparison</span>
-          <label style="font-family:Montserrat,sans-serif;font-size:12px;font-weight:600;">
-            <input type="checkbox" id="cmp-link-z" checked /> Link slice sliders
-          </label>
+        <div class="sec-heading" style="flex-wrap:wrap;">
+          <span id="cmp-heading-title">Side-by-side comparison</span>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;font-family:Montserrat,sans-serif;font-size:11.5px;font-weight:600;">
+            <label><input type="radio" name="cmpMode" value="raw" checked /> Raw DLS I12 scans</label>
+            <label><input type="radio" name="cmpMode" value="sim" /> Simulated 3D runs</label>
+            <label><input type="checkbox" id="cmp-link-z" checked /> Link slice sliders</label>
+          </div>
         </div>
         <div class="compare-grid">
           <div>
@@ -400,9 +434,10 @@
               <option value="1">238 kPa (0.028 mV/V)</option>
               <option value="2">451 kPa (0.053 mV/V)</option>
             </select>
-            <input type="range" id="cmp-left-z" min="0" max="127" value="64" style="margin:8px 0;" />
+            <input type="range" id="cmp-left-z" min="0" max="127" value="64" style="margin:8px 0 2px;" />
+            <div class="slider-ticks" id="cmp-left-ticks"><span>0</span><span>64</span><span>127</span></div>
             <div class="micrograph-frame"><canvas id="cmp-left-canvas" width="400" height="400"></canvas></div>
-            <div id="cmp-left-cap" class="mono" style="font-size:11.5px;margin-top:6px;color:var(--ink-muted);"></div>
+            <div id="cmp-left-cap" class="mono" style="font-size:11.5px;margin-top:6px;color:var(--ink-muted);line-height:1.45;"></div>
           </div>
           <div>
             <select id="cmp-right-tp">
@@ -410,16 +445,17 @@
               <option value="1">238 kPa (0.028 mV/V)</option>
               <option value="2" selected>451 kPa (0.053 mV/V)</option>
             </select>
-            <input type="range" id="cmp-right-z" min="0" max="127" value="64" style="margin:8px 0;" />
+            <input type="range" id="cmp-right-z" min="0" max="127" value="64" style="margin:8px 0 2px;" />
+            <div class="slider-ticks" id="cmp-right-ticks"><span>0</span><span>64</span><span>127</span></div>
             <div class="micrograph-frame"><canvas id="cmp-right-canvas" width="400" height="400"></canvas></div>
-            <div id="cmp-right-cap" class="mono" style="font-size:11.5px;margin-top:6px;color:var(--ink-muted);"></div>
+            <div id="cmp-right-cap" class="mono" style="font-size:11.5px;margin-top:6px;color:var(--ink-muted);line-height:1.45;"></div>
           </div>
         </div>
       </div>
 
       <!-- DISCHARGE & PORES -->
       <div id="view-pores" class="hidden">
-        <div class="sec-heading"><span>Analytic 1D discharge model &amp; 3D-solved pore connectivity</span></div>
+        <div class="sec-heading"><span id="pores-sec-title">Analytic 1D discharge model &amp; 3D-solved pore connectivity</span></div>
         <div class="compare-grid">
           <div>
             <div style="font-weight:600;margin-bottom:6px;" id="pores-dis-heading">Analytic 1D Newman voltage curves (from 3D D_eff)</div>
@@ -466,24 +502,24 @@
         <span>3D voxel-solved transport</span>
         <details class="info-icon">
           <summary>i</summary>
-          <div class="info-pop">Computed directly on the 3D voxel grid via 6-connected flood-fill and steady-state finite-volume Laplace solves on the pore and solid networks.</div>
+          <div class="info-pop">Computed directly on the 3D voxel grid via 6-connected pore flood-fill + Laplace solve and 26-connected solid-network Laplace conduction.</div>
         </details>
       </div>
-      <div id="sample-subtitle" style="font-size:11.5px;color:var(--ink-muted);margin-bottom:8px;"></div>
-      <table class="results-table" id="results-table" style="margin-bottom:12px;"></table>
+      <div id="sample-subtitle" style="font-size:11.5px;color:var(--ink-muted);margin-bottom:6px;"></div>
+      <table class="results-table" id="results-table" style="margin-bottom:10px;"></table>
 
       <div class="sec-heading">
-        <span>Analytic electrode estimates</span>
+        <span id="right-analytic-heading">Analytic electrode estimates</span>
         <details class="info-icon">
           <summary>i</summary>
-          <div class="info-pop">Closed-form scaling estimates derived from the 3D-solved porosity and D_eff above (Gibson–Ashby cellular stiffness and 1D Newman salt-depletion limit; run the full Python + Fortran SMS container for 3D finite-volume elasticity).</div>
+          <div class="info-pop">Closed-form scaling estimates derived from the 3D-solved porosity, tortuosity, and D_eff above (Gibson–Ashby cellular stiffness, 1D Newman salt-depletion limit for electrodes, or Kozeny–Carman permeability for packed beds).</div>
         </details>
       </div>
-      <table class="results-table" id="analytic-table" style="margin-bottom:14px;"></table>
+      <table class="results-table" id="analytic-table" style="margin-bottom:10px;"></table>
 
       <div id="right-sim-box">
         <div class="sec-heading"><span id="right-dis-title">Analytic 1D discharge model</span></div>
-        <canvas id="right-discharge-canvas" width="380" height="210" style="width:100%;border:1px solid var(--rule-soft);background:var(--well-bg);"></canvas>
+        <canvas id="right-discharge-canvas" width="380" height="186" style="width:100%;border:1px solid var(--rule-soft);background:var(--well-bg);"></canvas>
       </div>
 
       <div id="right-xray-box" class="hidden">
@@ -539,6 +575,7 @@
     tab: "slices",
     sourceMode: "generate",
     dispMode: "sim",
+    cmpMode: "raw",
     planeMode: "xz",
     layerMode: "flux",
     seed: 42,
@@ -556,6 +593,20 @@
     localStorage.setItem("oi_hub_theme", state.theme);
     document.getElementById("theme-btn").textContent = state.theme === "dark" ? "Light mode" : "Dark mode";
     renderAll();
+  }
+
+  async function withBusyButton(btn, busyText, fn) {
+    if (!btn || btn.disabled) return;
+    const origText = btn.textContent;
+    btn.disabled = true;
+    if (busyText) btn.textContent = busyText;
+    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    try {
+      return await fn((stepText) => { if (stepText) btn.textContent = stepText; });
+    } finally {
+      btn.textContent = origText;
+      btn.disabled = false;
+    }
   }
 
   function mulberry32(a) {
@@ -675,6 +726,31 @@
     return out;
   }
 
+  function denoise3x3x3U8(raw, nz, ny, nx) {
+    const out = new Uint8Array(raw.length);
+    const nxy = ny * nx;
+    for (let z = 0; z < nz; z++) {
+      for (let y = 0; y < ny; y++) {
+        for (let x = 0; x < nx; x++) {
+          let s = 0, c = 0;
+          for (let dz = -1; dz <= 1; dz++) {
+            const gz = z + dz; if (gz < 0 || gz >= nz) continue;
+            for (let dy = -1; dy <= 1; dy++) {
+              const gy = y + dy; if (gy < 0 || gy >= ny) continue;
+              const base = gz * nxy + gy * nx;
+              for (let dx = -1; dx <= 1; dx++) {
+                const gx = x + dx; if (gx < 0 || gx >= nx) continue;
+                s += raw[base + gx]; c++;
+              }
+            }
+          }
+          out[z * nxy + y * nx + x] = Math.round(s / c);
+        }
+      }
+    }
+    return out;
+  }
+
   function otsuThresholdU8(raw) {
     const hist = new Float64Array(256);
     for (let i = 0; i < raw.length; i++) hist[raw[i]]++;
@@ -701,7 +777,7 @@
     const stores = [
       { kpa: 68, store: "dls_i12_felt_068kpa.ome.zarr", yx48: [48, 16], yx64: [16, 16] },
       { kpa: 238, store: "dls_i12_felt_238kpa.ome.zarr", yx48: [48, 48], yx64: [32, 32] },
-      { kpa: 451, store: "dls_i12_felt_451kpa.ome.zarr", yx48: [0, 32], yx64: [0, 0] }
+      { kpa: 451, store: "dls_i12_felt_451kpa.ome.zarr", yx48: [0, 48], yx64: [24, 16] }
     ];
     let chosen = stores[0];
     for (const s of stores) {
@@ -717,7 +793,7 @@
     const y0 = Math.max(0, Math.min(fullYX - side, repY));
     const x0 = Math.max(0, Math.min(fullYX - side, repX));
     const deltaKpa = kpa - chosen.kpa;
-    const isExactScan = Math.abs(deltaKpa) <= 2;
+    const isExactScan = Math.abs(deltaKpa) <= 1;
     // Smooth axial Z compression ratio when interpolating away from {68, 238, 451} kPa
     const compFactor = isExactScan ? 1.0 : Math.max(0.72, Math.min(1.18, 1.0 - deltaKpa / 950.0));
     const srcSpanZ = Math.min(fullZ, Math.max(16, Math.round(side / compFactor)));
@@ -813,94 +889,157 @@
     return solveVolume(phase, N, N, N, spec);
   }
 
-  // Genuine 3D finite-volume Laplace solve on the solid network (phase >= 1) along Z
+  // Precomputed 26-neighbour stencil offsets & inverse-Euclidean bond weights for diagonal solid-fibre contacts
+  const SOLID_DZ = new Int8Array(26), SOLID_DY = new Int8Array(26), SOLID_DX = new Int8Array(26), SOLID_DW = new Float32Array(26);
+  let SOLID_ZNORM = 0;
+  (() => {
+    let k = 0;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dz === 0 && dy === 0 && dx === 0) continue;
+          const w = 1.0 / Math.hypot(dx, dy, dz);
+          SOLID_DZ[k] = dz; SOLID_DY[k] = dy; SOLID_DX[k] = dx; SOLID_DW[k] = w;
+          if (dz === 1) SOLID_ZNORM += w;
+          k++;
+        }
+      }
+    }
+  })();
+
+  // Genuine 3D sparse-CSR Laplace solve on the 26-connected solid backbone (phase >= 1) along Z (zero inner-loop allocations)
   function solveSolidWiring3D(phase, nz, ny, nx) {
-    const total = nz * ny * nx;
+    const total = nz * ny * nx, nxy = ny * nx;
     let solidCount = 0;
     for (let i = 0; i < total; i++) if (phase[i] > 0) solidCount++;
     if (solidCount === 0) return { sigmaZ: 0.0, bridged: false };
 
+    const reachBot = new Uint8Array(total), reachTop = new Uint8Array(total);
     const queue = new Int32Array(total);
-    const reachBot = new Uint8Array(total);
     let qH = 0, qT = 0;
-    for (let i = 0; i < ny * nx; i++) if (phase[i] > 0) { reachBot[i] = 1; queue[qT++] = i; }
+    for (let i = 0; i < nxy; i++) if (phase[i] > 0) { reachBot[i] = 1; queue[qT++] = i; }
     while (qH < qT) {
       const cur = queue[qH++];
-      const z = Math.floor(cur / (ny * nx)), rem = cur % (ny * nx), y = Math.floor(rem / nx), x = rem % nx;
-      if (z > 0 && phase[cur - ny * nx] > 0 && !reachBot[cur - ny * nx]) { reachBot[cur - ny * nx] = 1; queue[qT++] = cur - ny * nx; }
-      if (z < nz - 1 && phase[cur + ny * nx] > 0 && !reachBot[cur + ny * nx]) { reachBot[cur + ny * nx] = 1; queue[qT++] = cur + ny * nx; }
-      if (y > 0 && phase[cur - nx] > 0 && !reachBot[cur - nx]) { reachBot[cur - nx] = 1; queue[qT++] = cur - nx; }
-      if (y < ny - 1 && phase[cur + nx] > 0 && !reachBot[cur + nx]) { reachBot[cur + nx] = 1; queue[qT++] = cur + nx; }
-      if (x > 0 && phase[cur - 1] > 0 && !reachBot[cur - 1]) { reachBot[cur - 1] = 1; queue[qT++] = cur - 1; }
-      if (x < nx - 1 && phase[cur + 1] > 0 && !reachBot[cur + 1]) { reachBot[cur + 1] = 1; queue[qT++] = cur + 1; }
+      const z = (cur / nxy) | 0, rem = cur - z * nxy, y = (rem / nx) | 0, x = rem - y * nx;
+      for (let k = 0; k < 26; k++) {
+        const gz = z + SOLID_DZ[k], gy = y + SOLID_DY[k], gx = x + SOLID_DX[k];
+        if (gz >= 0 && gz < nz && gy >= 0 && gy < ny && gx >= 0 && gx < nx) {
+          const nb = gz * nxy + gy * nx + gx;
+          if (phase[nb] > 0 && !reachBot[nb]) { reachBot[nb] = 1; queue[qT++] = nb; }
+        }
+      }
     }
-    let hasBridge = false;
-    for (let i = (nz - 1) * ny * nx; i < total; i++) if (reachBot[i]) { hasBridge = true; break; }
-    if (!hasBridge) return { sigmaZ: 0.0, bridged: false };
+    qH = 0; qT = 0;
+    for (let i = (nz - 1) * nxy; i < total; i++) {
+      if (reachBot[i]) { reachTop[i] = 1; queue[qT++] = i; }
+    }
+    if (qT === 0) return { sigmaZ: 0.0, bridged: false };
 
-    const sCond = (p) => (p === 1 ? 1.0 : (p === 2 ? 0.35 : 0.0));
+    while (qH < qT) {
+      const cur = queue[qH++];
+      const z = (cur / nxy) | 0, rem = cur - z * nxy, y = (rem / nx) | 0, x = rem - y * nx;
+      for (let k = 0; k < 26; k++) {
+        const gz = z + SOLID_DZ[k], gy = y + SOLID_DY[k], gx = x + SOLID_DX[k];
+        if (gz >= 0 && gz < nz && gy >= 0 && gy < ny && gx >= 0 && gx < nx) {
+          const nb = gz * nxy + gy * nx + gx;
+          if (reachBot[nb] && !reachTop[nb]) { reachTop[nb] = 1; queue[qT++] = nb; }
+        }
+      }
+    }
+
+    const sLut = new Float32Array([0.0, 1.0, 0.35]);
+    let nNodes = 0;
+    for (let i = nxy; i < (nz - 1) * nxy; i++) if (reachTop[i]) nNodes++;
+    const nodeArr = new Int32Array(nNodes);
+    const rowPtr = new Int32Array(nNodes + 1);
+    const colIdx = new Int32Array(nNodes * 26);
+    const colW = new Float32Array(nNodes * 26);
+    const invDiag = new Float32Array(nNodes);
+    const omega = 1.70, om1 = 1 - omega;
+    let m = 0, nnz = 0;
+    for (let i = nxy; i < (nz - 1) * nxy; i++) {
+      if (!reachTop[i]) continue;
+      nodeArr[m] = i;
+      rowPtr[m] = nnz;
+      const z = (i / nxy) | 0, rem = i - z * nxy, y = (rem / nx) | 0, x = rem - y * nx;
+      const c0 = sLut[phase[i]];
+      let wSum = 0;
+      for (let k = 0; k < 26; k++) {
+        const gz = z + SOLID_DZ[k], gy = y + SOLID_DY[k], gx = x + SOLID_DX[k];
+        if (gy >= 0 && gy < ny && gx >= 0 && gx < nx) {
+          const nb = gz * nxy + gy * nx + gx;
+          if (reachTop[nb]) {
+            const cn = sLut[phase[nb]];
+            const g = SOLID_DW[k] * ((2 * c0 * cn) / (c0 + cn));
+            colIdx[nnz] = nb; colW[nnz] = g; nnz++;
+            wSum += g;
+          }
+        }
+      }
+      invDiag[m] = wSum > 0 ? omega / wSum : 0.0;
+      m++;
+    }
+    rowPtr[nNodes] = nnz;
+
     const sphi = new Float32Array(total);
     for (let z = 0; z < nz; z++) {
       const lin = z / Math.max(1, nz - 1);
-      for (let i = z * ny * nx; i < (z + 1) * ny * nx; i++) sphi[i] = reachBot[i] ? lin : 0.0;
+      for (let i = z * nxy; i < (z + 1) * nxy; i++) if (reachTop[i]) sphi[i] = lin;
     }
-    const omega = 1.68;
-    for (let it = 0; it < 100; it++) {
-      for (let z = 1; z < nz - 1; z++) {
-        for (let y = 0; y < ny; y++) {
-          for (let x = 0; x < nx; x++) {
-            const idx = z * ny * nx + y * nx + x;
-            if (!reachBot[idx]) continue;
-            const c0 = sCond(phase[idx]);
-            let wSum = 0, pSum = 0;
-            const nbrs = [
-              idx - ny * nx, idx + ny * nx,
-              y > 0 ? idx - nx : -1, y < ny - 1 ? idx + nx : -1,
-              x > 0 ? idx - 1 : -1, x < nx - 1 ? idx + 1 : -1
-            ];
-            for (let k = 0; k < 6; k++) {
-              const nb = nbrs[k];
-              if (nb >= 0 && reachBot[nb]) {
-                const cn = sCond(phase[nb]);
-                const g = (2 * c0 * cn) / (c0 + cn);
-                wSum += g; pSum += g * sphi[nb];
+    for (let it = 0; it < 75; it++) {
+      for (let r = 0; r < nNodes; r++) {
+        const idx = nodeArr[r];
+        let pSum = 0;
+        for (let e = rowPtr[r]; e < rowPtr[r + 1]; e++) pSum += colW[e] * sphi[colIdx[e]];
+        sphi[idx] = om1 * sphi[idx] + pSum * invDiag[r];
+      }
+    }
+
+    let totSz = 0;
+    for (let z = 0; z < nz - 1; z++) {
+      for (let y = 0; y < ny; y++) {
+        for (let x = 0; x < nx; x++) {
+          const idx = z * nxy + y * nx + x;
+          if (!reachTop[idx]) continue;
+          const c0 = sLut[phase[idx]];
+          for (let k = 0; k < 26; k++) {
+            if (SOLID_DZ[k] !== 1) continue;
+            const gy = y + SOLID_DY[k], gx = x + SOLID_DX[k];
+            if (gy >= 0 && gy < ny && gx >= 0 && gx < nx) {
+              const nb = (z + 1) * nxy + gy * nx + gx;
+              if (reachTop[nb]) {
+                const cn = sLut[phase[nb]];
+                const g = (SOLID_DW[k] / SOLID_ZNORM) * ((2 * c0 * cn) / (c0 + cn));
+                totSz += Math.max(0, g * (sphi[nb] - sphi[idx]) * (nz - 1));
               }
             }
-            if (wSum > 0) sphi[idx] = (1 - omega) * sphi[idx] + omega * (pSum / wSum);
           }
         }
       }
     }
-    let totSz = 0;
-    for (let z = 0; z < nz - 1; z++) {
-      for (let i = z * ny * nx; i < (z + 1) * ny * nx; i++) {
-        const up = i + ny * nx;
-        if (reachBot[i] && reachBot[up]) {
-          const c0 = sCond(phase[i]), c1 = sCond(phase[up]);
-          totSz += Math.abs(((2 * c0 * c1) / (c0 + c1)) * (sphi[up] - sphi[i]) * (nz - 1));
-        }
-      }
-    }
-    return { sigmaZ: Math.max(0.0, Math.min(solidCount / total, totSz / ((nz - 1) * ny * nx))), bridged: true };
+    return { sigmaZ: Math.max(0.0, Math.min(solidCount / total, totSz / ((nz - 1) * nxy))), bridged: true };
   }
 
   function solveVolume(phase, nz, ny, nx, spec) {
     const t0 = performance.now();
-    const total = nz * ny * nx;
-    let poreCount = 0;
-    for (let i = 0; i < total; i++) if (phase[i] === 0) poreCount++;
+    const total = nz * ny * nx, nxy = ny * nx;
+    let poreCount = 0, hasPhase2 = false;
+    for (let i = 0; i < total; i++) {
+      if (phase[i] === 0) poreCount++;
+      else if (phase[i] === 2) hasPhase2 = true;
+    }
     const eps = poreCount / total;
 
     // 6-connected BFS pore network partition (open percolating vs dead-end/trapped)
     const queue = new Int32Array(total);
     const reachBot = new Uint8Array(total);
     let qHead = 0, qTail = 0;
-    for (let i = 0; i < ny * nx; i++) if (phase[i] === 0) { reachBot[i] = 1; queue[qTail++] = i; }
+    for (let i = 0; i < nxy; i++) if (phase[i] === 0) { reachBot[i] = 1; queue[qTail++] = i; }
     while (qHead < qTail) {
       const cur = queue[qHead++];
-      const z = Math.floor(cur / (ny * nx)), rem = cur % (ny * nx), y = Math.floor(rem / nx), x = rem % nx;
-      if (z > 0 && phase[cur - ny * nx] === 0 && !reachBot[cur - ny * nx]) { reachBot[cur - ny * nx] = 1; queue[qTail++] = cur - ny * nx; }
-      if (z < nz - 1 && phase[cur + ny * nx] === 0 && !reachBot[cur + ny * nx]) { reachBot[cur + ny * nx] = 1; queue[qTail++] = cur + ny * nx; }
+      const z = (cur / nxy) | 0, rem = cur - z * nxy, y = (rem / nx) | 0, x = rem - y * nx;
+      if (z > 0 && phase[cur - nxy] === 0 && !reachBot[cur - nxy]) { reachBot[cur - nxy] = 1; queue[qTail++] = cur - nxy; }
+      if (z < nz - 1 && phase[cur + nxy] === 0 && !reachBot[cur + nxy]) { reachBot[cur + nxy] = 1; queue[qTail++] = cur + nxy; }
       if (y > 0 && phase[cur - nx] === 0 && !reachBot[cur - nx]) { reachBot[cur - nx] = 1; queue[qTail++] = cur - nx; }
       if (y < ny - 1 && phase[cur + nx] === 0 && !reachBot[cur + nx]) { reachBot[cur + nx] = 1; queue[qTail++] = cur + nx; }
       if (x > 0 && phase[cur - 1] === 0 && !reachBot[cur - 1]) { reachBot[cur - 1] = 1; queue[qTail++] = cur - 1; }
@@ -908,15 +1047,15 @@
     }
     const reachTop = new Uint8Array(total);
     qHead = 0; qTail = 0;
-    for (let i = 0; i < ny * nx; i++) {
-      const ti = (nz - 1) * ny * nx + i;
+    for (let i = 0; i < nxy; i++) {
+      const ti = (nz - 1) * nxy + i;
       if (phase[ti] === 0) { reachTop[ti] = 1; queue[qTail++] = ti; }
     }
     while (qHead < qTail) {
       const cur = queue[qHead++];
-      const z = Math.floor(cur / (ny * nx)), rem = cur % (ny * nx), y = Math.floor(rem / nx), x = rem % nx;
-      if (z > 0 && phase[cur - ny * nx] === 0 && !reachTop[cur - ny * nx]) { reachTop[cur - ny * nx] = 1; queue[qTail++] = cur - ny * nx; }
-      if (z < nz - 1 && phase[cur + ny * nx] === 0 && !reachTop[cur + ny * nx]) { reachTop[cur + ny * nx] = 1; queue[qTail++] = cur + ny * nx; }
+      const z = (cur / nxy) | 0, rem = cur - z * nxy, y = (rem / nx) | 0, x = rem - y * nx;
+      if (z > 0 && phase[cur - nxy] === 0 && !reachTop[cur - nxy]) { reachTop[cur - nxy] = 1; queue[qTail++] = cur - nxy; }
+      if (z < nz - 1 && phase[cur + nxy] === 0 && !reachTop[cur + nxy]) { reachTop[cur + nxy] = 1; queue[qTail++] = cur + nxy; }
       if (y > 0 && phase[cur - nx] === 0 && !reachTop[cur - nx]) { reachTop[cur - nx] = 1; queue[qTail++] = cur - nx; }
       if (y < ny - 1 && phase[cur + nx] === 0 && !reachTop[cur + nx]) { reachTop[cur + nx] = 1; queue[qTail++] = cur + nx; }
       if (x > 0 && phase[cur - 1] === 0 && !reachTop[cur - 1]) { reachTop[cur - 1] = 1; queue[qTail++] = cur - 1; }
@@ -932,75 +1071,120 @@
 
     // Dirichlet potential: phi = 1.0 at Z = nz-1 (top ion inlet), phi = 0.0 at Z = 0 (bottom ion outlet)
     const phi = new Float32Array(total);
-    for (let z = 0; z < nz; z++) {
-      const lin = z / Math.max(1, nz - 1);
-      for (let i = z * ny * nx; i < (z + 1) * ny * nx; i++) phi[i] = phase[i] !== 1 ? lin : 0.0;
-    }
+    const cLut = new Float32Array([1.0, 0.0, spec.kind === "cathode" ? 0.18 : 0.0]);
 
-    const cond = (p) => (p === 0 ? 1.0 : (p === 2 && spec.kind === "cathode" ? 0.18 : 0.0));
-    const omega = 1.72;
-    for (let it = 0; it < 150; it++) {
+    if (!hasPhase2 || spec.kind !== "cathode") {
+      // Branchless 1-voxel-padded 6-point SOR on binary pore/solid grid (zero heap allocations)
+      const px = nx + 2, py = ny + 2, pz = nz + 2, pxy = py * px;
+      const pPhi = new Float32Array(pz * pxy);
+      const pMask = new Uint8Array(pz * pxy);
+      const actIdx = new Int32Array(total);
+      const invW = new Float32Array(total);
+      const omega = 1.80, om1 = 1 - omega;
+      let nAct = 0;
+      for (let z = 0; z < nz; z++) {
+        const lin = z / Math.max(1, nz - 1);
+        for (let y = 0; y < ny; y++) {
+          for (let x = 0; x < nx; x++) {
+            if (phase[z * nxy + y * nx + x] === 0) {
+              const pi = (z + 1) * pxy + (y + 1) * px + (x + 1);
+              pMask[pi] = 1; pPhi[pi] = lin;
+            }
+          }
+        }
+      }
       for (let z = 1; z < nz - 1; z++) {
         for (let y = 0; y < ny; y++) {
           for (let x = 0; x < nx; x++) {
-            const idx = z * ny * nx + y * nx + x;
-            const c0 = cond(phase[idx]);
-            if (c0 === 0) continue;
-            let wSum = 0, pSum = 0;
-            const nbrs = [
-              idx - ny * nx, idx + ny * nx,
-              y > 0 ? idx - nx : -1, y < ny - 1 ? idx + nx : -1,
-              x > 0 ? idx - 1 : -1, x < nx - 1 ? idx + 1 : -1
-            ];
-            for (let k = 0; k < 6; k++) {
-              const nb = nbrs[k];
-              if (nb < 0) continue;
-              const cn = cond(phase[nb]);
-              if (cn > 0) {
-                const g = (2 * c0 * cn) / (c0 + cn);
-                wSum += g;
-                pSum += g * phi[nb];
-              }
+            const pi = (z + 1) * pxy + (y + 1) * px + (x + 1);
+            if (!pMask[pi]) continue;
+            const w = pMask[pi - pxy] + pMask[pi + pxy] + pMask[pi - px] + pMask[pi + px] + pMask[pi - 1] + pMask[pi + 1];
+            if (w > 0) { actIdx[nAct] = pi; invW[nAct] = omega / w; nAct++; }
+          }
+        }
+      }
+      for (let it = 0; it < 90; it++) {
+        for (let k = 0; k < nAct; k++) {
+          const pi = actIdx[k];
+          pPhi[pi] = om1 * pPhi[pi] + (pPhi[pi - pxy] + pPhi[pi + pxy] + pPhi[pi - px] + pPhi[pi + px] + pPhi[pi - 1] + pPhi[pi + 1]) * invW[k];
+        }
+      }
+      for (let z = 0; z < nz; z++) {
+        for (let y = 0; y < ny; y++) {
+          const src = (z + 1) * pxy + (y + 1) * px + 1;
+          phi.set(pPhi.subarray(src, src + nx), z * nxy + y * nx);
+        }
+      }
+    } else {
+      // Precomputed harmonic 6-stencil SOR for 3-phase cathode (electrolyte + partial-conducting binder)
+      for (let z = 0; z < nz; z++) {
+        const lin = z / Math.max(1, nz - 1);
+        for (let i = z * nxy; i < (z + 1) * nxy; i++) phi[i] = cLut[phase[i]] > 0 ? lin : 0.0;
+      }
+      const omega = 1.72, om1 = 1 - omega;
+      for (let it = 0; it < 120; it++) {
+        for (let z = 1; z < nz - 1; z++) {
+          for (let y = 0; y < ny; y++) {
+            for (let x = 0; x < nx; x++) {
+              const idx = z * nxy + y * nx + x;
+              const c0 = cLut[phase[idx]];
+              if (c0 === 0) continue;
+              let wSum = 0, pSum = 0, cn, g;
+              cn = cLut[phase[idx - nxy]]; if (cn > 0) { g = (2 * c0 * cn) / (c0 + cn); wSum += g; pSum += g * phi[idx - nxy]; }
+              cn = cLut[phase[idx + nxy]]; if (cn > 0) { g = (2 * c0 * cn) / (c0 + cn); wSum += g; pSum += g * phi[idx + nxy]; }
+              if (y > 0) { cn = cLut[phase[idx - nx]]; if (cn > 0) { g = (2 * c0 * cn) / (c0 + cn); wSum += g; pSum += g * phi[idx - nx]; } }
+              if (y < ny - 1) { cn = cLut[phase[idx + nx]]; if (cn > 0) { g = (2 * c0 * cn) / (c0 + cn); wSum += g; pSum += g * phi[idx + nx]; } }
+              if (x > 0) { cn = cLut[phase[idx - 1]]; if (cn > 0) { g = (2 * c0 * cn) / (c0 + cn); wSum += g; pSum += g * phi[idx - 1]; } }
+              if (x < nx - 1) { cn = cLut[phase[idx + 1]]; if (cn > 0) { g = (2 * c0 * cn) / (c0 + cn); wSum += g; pSum += g * phi[idx + 1]; } }
+              if (wSum > 0) phi[idx] = om1 * phi[idx] + omega * (pSum / wSum);
             }
-            if (wSum > 0) phi[idx] = (1 - omega) * phi[idx] + omega * (pSum / wSum);
           }
         }
       }
     }
 
-    // Cell-centered 3D flux magnitude across ALL rows z = 0 .. nz-1 (computed directly, zero cube hardcoding)
-    const faceJz = new Float32Array(Math.max(1, nz - 1) * ny * nx);
+    // Cell-centered 3D flux magnitude across ALL rows z = 0 .. nz-1 + slice-wise Z profiles
+    const faceJz = new Float32Array(Math.max(1, nz - 1) * nxy);
     let totalJz = 0;
     for (let z = 0; z < nz - 1; z++) {
-      for (let y = 0; y < ny; y++) {
-        for (let x = 0; x < nx; x++) {
-          const idx = z * ny * nx + y * nx + x;
-          const idxUp = (z + 1) * ny * nx + y * nx + x;
-          const c0 = cond(phase[idx]), c1 = cond(phase[idxUp]);
-          if (c0 > 0 && c1 > 0) {
-            const g = (2 * c0 * c1) / (c0 + c1);
-            const jz = Math.abs(g * (phi[idxUp] - phi[idx]) * (nz - 1));
-            faceJz[idx] = jz;
-            totalJz += jz;
-          }
+      for (let i = z * nxy; i < (z + 1) * nxy; i++) {
+        const c0 = cLut[phase[i]], c1 = cLut[phase[i + nxy]];
+        if (c0 > 0 && c1 > 0) {
+          const g = (2 * c0 * c1) / (c0 + c1);
+          const jz = Math.abs(g * (phi[i + nxy] - phi[i]) * (nz - 1));
+          faceJz[i] = jz;
+          totalJz += jz;
         }
       }
     }
     const flux = new Float32Array(total);
+    const zPorosity = new Float32Array(nz);
+    const zFlux = new Float32Array(nz);
+    let ifaceFaces = 0;
     for (let z = 0; z < nz; z++) {
+      let zPores = 0, zF = 0;
       for (let y = 0; y < ny; y++) {
         for (let x = 0; x < nx; x++) {
-          const idx = z * ny * nx + y * nx + x;
-          if (cond(phase[idx]) === 0) continue;
-          if (z === 0) flux[idx] = faceJz[y * nx + x];
-          else if (z === nz - 1) flux[idx] = faceJz[(nz - 2) * ny * nx + y * nx + x];
-          else flux[idx] = 0.5 * (faceJz[(z - 1) * ny * nx + y * nx + x] + faceJz[z * ny * nx + y * nx + x]);
+          const idx = z * nxy + y * nx + x;
+          const isPore = phase[idx] === 0;
+          if (isPore) zPores++;
+          if (z < nz - 1 && (phase[idx + nxy] === 0) !== isPore) ifaceFaces++;
+          if (y < ny - 1 && (phase[idx + nx] === 0) !== isPore) ifaceFaces++;
+          if (x < nx - 1 && (phase[idx + 1] === 0) !== isPore) ifaceFaces++;
+          if (cLut[phase[idx]] === 0) continue;
+          const fv = z === 0
+            ? faceJz[y * nx + x]
+            : (z === nz - 1 ? faceJz[(nz - 2) * nxy + y * nx + x] : 0.5 * (faceJz[(z - 1) * nxy + y * nx + x] + faceJz[z * nxy + y * nx + x]));
+          flux[idx] = fv;
+          zF += fv;
         }
       }
+      zPorosity[z] = zPores / nxy;
+      zFlux[z] = zF / nxy;
     }
 
     const activeConducting = percCount > 0 || (spec.kind === "cathode" && totalJz > 0);
-    const dEff = activeConducting ? Math.max(0.0, Math.min(1.0, totalJz / ((nz - 1) * ny * nx))) : 0.0;
+    const dEff = activeConducting ? Math.max(0.0, Math.min(1.0, totalJz / ((nz - 1) * nxy))) : 0.0;
     const tau = dEff > 0.002 ? Math.max(1.0, eps / dEff) : 99.9;
 
     // 3D-solved solid-phase electrical wiring along Z
@@ -1008,21 +1192,26 @@
     const sigmaZ = solidRes.sigmaZ;
     const solidBridged = solidRes.bridged;
 
-    // Analytic closed-form electrode estimates from 3D-solved porosity & D_eff
+    // Analytic closed-form scaling estimates from 3D-solved porosity, SSA, & D_eff
     const solidFrac = 1 - eps;
     const eGpa = solidFrac <= 1e-4 ? 0.0 : 11.5 * Math.pow(solidFrac, 2.05);
+    const ssaInvUm = ifaceFaces / (total * Math.max(0.1, spec.voxUm));
+    // Carman-Kozeny permeability from 3D voxel specific surface area S_v and 3D-solved D_eff [um^2]
+    const permUm2 = ssaInvUm > 1e-5 && dEff > 0 ? (eps * dEff * dEff) / (2.0 * ssaInvUm * ssaInvUm) : 0.0;
     const isFelt = spec.kind === "porousdiff" || spec.kind === "felt";
     const refThickUm = isFelt ? 180.0 : 95.0;
     const cLim = Math.min(18.0, Math.max(0.25, (dEff * (isFelt ? 12.5 : 14.0)) / Math.pow(refThickUm / 85.0, 1.25)));
     // Combined cell resistance [Ohm cm^2]: couples 3D-solved ionic D_eff against solid contact/bridge conduction
-    const effContactCond = Math.max(0.03, solidFrac + 0.5 * sigmaZ);
+    const effContactCond = Math.max(0.03, solidFrac + 2.5 * sigmaZ);
     const rCell = 1.35 / Math.max(0.06, dEff) + 0.14 / effContactCond;
     const solveMs = (performance.now() - t0).toFixed(1);
 
     const run = {
       id: "run_" + Math.random().toString(36).slice(2, 8),
       label: spec.label, kind: spec.kind, kpa: spec.kpa || 238,
+      isNonElectrode: !!spec.isNonElectrode,
       nz, ny, nx, voxUm: spec.voxUm, refThickUm, phase, phi, flux,
+      zPorosity, zFlux, ssaInvUm, permUm2,
       porosity: eps,
       openFrac: percCount / total,
       trapped: trappedCount / total,
@@ -1171,24 +1360,36 @@
     const openPct = ((run.openFrac !== undefined ? run.openFrac : (run.porosity - run.trapped)) * 100).toFixed(1);
     const trapPct = (run.trapped * 100).toFixed(1);
     const refUm = Math.round(run.refThickUm || 180);
+    const sigLabel = run.isNonElectrode ? "Solid matrix connectivity" : "Solid electrical wiring";
+    const sigHint = run.isNonElectrode
+      ? "3D 26-connected Laplace conduction across solid frame"
+      : "3D 26-connected Laplace σ_eff / σ_0 through solid network";
     const sigStr = run.porosity >= 0.999
       ? "N/A (all pore)"
-      : (run.solidBridged ? run.sigmaZ.toFixed(4) : "0.0000 (no Z bridge)");
+      : (run.solidBridged ? run.sigmaZ.toFixed(4) : "0.0000 (loose / no Z bridge)");
     const solvedRows = [
-      ["Open pore space (ε)", "3D voxel fraction open to liquid electrolyte", `${(run.porosity * 100).toFixed(1)}% (${run.porosity.toFixed(4)})`],
+      ["Open pore space (ε)", "3D voxel fraction open to fluid / electrolyte", `${(run.porosity * 100).toFixed(1)}% (${run.porosity.toFixed(4)})`],
       ["Connected vs trapped pores", "3D 6-connected flood-fill from top & bottom faces", `${openPct}% open · ${trapPct}% trapped`],
       ["Pathway tortuosity (τ)", "3D Laplace detour factor through thickness (1.0 = straight)", run.tau > 50 ? "Blocked" : run.tau.toFixed(3)],
-      ["Effective ion diffusivity", "3D-solved D_eff / D_0 across Z faces", `${(run.dEff * 100).toFixed(1)}% (${run.dEff.toFixed(4)})`],
-      ["Solid electrical wiring", "3D Laplace σ_eff / σ_0 through solid network", sigStr]
+      ["Effective diffusivity", "3D-solved D_eff / D_0 across Z faces", `${(run.dEff * 100).toFixed(1)}% (${run.dEff.toFixed(4)})`],
+      [sigLabel, sigHint, sigStr]
     ];
     document.getElementById("results-table").innerHTML = solvedRows.map(([n, h, v]) =>
       `<tr><td><span class="metric-name">${n}</span><span class="metric-hint">${h}</span></td><td class="metric-val">${v}</td></tr>`
     ).join("");
 
-    const analyticRows = [
-      ["Est. stiffness (Gibson–Ashby)", "Analytic cellular scaling from solid fraction", run.porosity >= 0.999 ? "0.00 GPa (all pore)" : `${run.eGpa.toFixed(2)} GPa`],
-      ["Est. max fast-charge (1D Newman)", `Analytic salt-depletion model (${refUm} µm ref. thickness)`, `${run.cLim.toFixed(2)}C`]
-    ];
+    const anaHeadingEl = document.getElementById("right-analytic-heading");
+    if (anaHeadingEl) anaHeadingEl.textContent = run.isNonElectrode ? "Analytic porous-bed estimates" : "Analytic electrode estimates";
+    const permDarcy = (run.permUm2 || 0) / 0.986923;
+    const analyticRows = run.isNonElectrode
+      ? [
+          ["Est. stiffness (Gibson–Ashby)", "Analytic cellular scaling from solid fraction", `${run.eGpa.toFixed(2)} GPa`],
+          ["Est. permeability (Carman–Kozeny)", `From 3D voxel SSA (${(run.ssaInvUm || 0).toFixed(3)} µm⁻¹) & D_eff`, `${(run.permUm2 || 0).toFixed(2)} µm² (${permDarcy.toFixed(2)} D)`]
+        ]
+      : [
+          ["Est. stiffness (Gibson–Ashby)", "Analytic cellular scaling from solid fraction", run.porosity >= 0.999 ? "0.00 GPa (all pore)" : `${run.eGpa.toFixed(2)} GPa`],
+          ["Est. max fast-charge (1D Newman)", `Analytic salt-depletion model (${refUm} µm ref. thickness)`, `${run.cLim.toFixed(2)}C`]
+        ];
     const anaEl = document.getElementById("analytic-table");
     if (anaEl) {
       anaEl.innerHTML = analyticRows.map(([n, h, v]) =>
@@ -1196,11 +1397,19 @@
       ).join("");
     }
 
-    const isVrfb = run.kind === "porousdiff" || run.kind === "felt";
-    const chemTag = isVrfb ? "VRFB 1.4 V (0.5C – 4C)" : "NMC811 Li-ion (0.5C – 4C)";
-    document.getElementById("right-dis-title").textContent = `Analytic 1D discharge · ${chemTag}`;
+    const poresSecTitle = document.getElementById("pores-sec-title");
     const poresHead = document.getElementById("pores-dis-heading");
-    if (poresHead) poresHead.textContent = `Analytic 1D Newman curves (from 3D D_eff) · ${chemTag}`;
+    if (run.isNonElectrode) {
+      document.getElementById("right-dis-title").textContent = "Through-thickness Z porosity & flux profile";
+      if (poresSecTitle) poresSecTitle.textContent = "Through-thickness Z transport profile & 3D pore connectivity";
+      if (poresHead) poresHead.textContent = "Slice-by-slice Z porosity ε(z) & normalized diffusive flux J_z(z)";
+    } else {
+      const isVrfb = run.kind === "porousdiff" || run.kind === "felt";
+      const chemTag = isVrfb ? "VRFB 1.4 V (0.5C – 4C)" : "NMC811 Li-ion (0.5C – 4C)";
+      document.getElementById("right-dis-title").textContent = `Analytic 1D discharge · ${chemTag}`;
+      if (poresSecTitle) poresSecTitle.textContent = "Analytic 1D discharge model & 3D-solved pore connectivity";
+      if (poresHead) poresHead.textContent = `Analytic 1D Newman curves (from 3D D_eff) · ${chemTag}`;
+    }
 
     const showXrayRight = state.dispMode === "xray" && state.tab === "slices";
     document.getElementById("right-sim-box").classList.toggle("hidden", showXrayRight);
@@ -1210,15 +1419,64 @@
   }
 
   function drawDischargeCanvas(canvas, run) {
-    const cssH = canvas.id === "pores-discharge-canvas" ? 285 : 210;
+    const cssH = canvas.id === "pores-discharge-canvas" ? 285 : 186;
     const { c, w, h } = prepCanvas(canvas, cssH);
     const fg = state.theme === "dark" ? "#E5DADA" : "#2F3E46";
     const muted = state.theme === "dark" ? "rgba(229,218,218,0.68)" : "rgba(47,62,70,0.72)";
     const grid = state.theme === "dark" ? "rgba(229,218,218,0.14)" : "rgba(47,62,70,0.14)";
     const acc = state.theme === "dark" ? "#6EA8FE" : "#0035F5";
     c.clearRect(0, 0, w, h);
-    const padL = 56, padR = 16, padT = 24, padB = 34;
+    const padL = 56, padR = 16, padT = 22, padB = 30;
     const pw = w - padL - padR, ph = h - padT - padB;
+
+    if (run.isNonElectrode && run.zPorosity && run.zPorosity.length > 1) {
+      // Non-battery catalyst / packed-bed specimen: plot slice-wise Z porosity eps(z) and diffusive flux J_z(z)
+      c.font = "10.5px IBM Plex Mono, monospace";
+      [0, 50, 100].forEach(yv => {
+        const py = padT + ((100 - yv) / 100) * ph;
+        c.strokeStyle = grid; c.lineWidth = 1;
+        c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
+        c.fillStyle = muted; c.fillText(`${yv}%`, 18, py + 3.5);
+      });
+      const zLen = run.zPorosity.length;
+      [0, Math.floor((zLen - 1) / 2), zLen - 1].forEach((zv, idx) => {
+        const px = padL + (zv / Math.max(1, zLen - 1)) * pw;
+        c.strokeStyle = grid; c.beginPath(); c.moveTo(px, padT); c.lineTo(px, h - padB); c.stroke();
+        c.fillStyle = muted; c.fillText(`z=${zv}`, px - (idx === 2 ? 28 : (idx === 1 ? 14 : 2)), h - padB + 13);
+      });
+      c.strokeStyle = "rgba(128,128,128,0.34)";
+      c.strokeRect(padL, padT, pw, ph);
+
+      c.beginPath(); c.strokeStyle = acc; c.lineWidth = 2.2;
+      for (let z = 0; z < zLen; z++) {
+        const px = padL + (z / Math.max(1, zLen - 1)) * pw;
+        const py = padT + (1 - Math.max(0, Math.min(1, run.zPorosity[z]))) * ph;
+        if (z === 0) c.moveTo(px, py); else c.lineTo(px, py);
+      }
+      c.stroke();
+
+      c.beginPath(); c.strokeStyle = "#D90429"; c.lineWidth = 2.0;
+      for (let z = 0; z < zLen; z++) {
+        const px = padL + (z / Math.max(1, zLen - 1)) * pw;
+        const py = padT + (1 - Math.max(0, Math.min(1, run.zFlux[z]))) * ph;
+        if (z === 0) c.moveTo(px, py); else c.lineTo(px, py);
+      }
+      c.stroke();
+
+      c.font = "600 10.5px Montserrat, sans-serif";
+      c.fillStyle = acc; c.fillText("— Slice porosity ε(z)", padL + 4, padT - 6);
+      c.fillStyle = "#D90429"; c.fillText("— Diffusive flux J_z / J_0", padL + 150, padT - 6);
+      c.save();
+      c.translate(12, padT + ph / 2 + 28);
+      c.rotate(-Math.PI / 2);
+      c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
+      c.fillText("Fraction (%)", 0, 0);
+      c.restore();
+      c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
+      c.fillText("Axial Z slice (outlet → inlet; non-battery catalyst bed)", padL + Math.max(0, pw / 2 - 140), h - 4);
+      return;
+    }
+
     const isVrfb = run.kind === "porousdiff" || run.kind === "felt";
     // Exact linear 0.2 V (VRFB) and 0.4 V (Li-ion) intervals so tick labels and pixel spacing match 100%
     const vTop = isVrfb ? 1.54 : 4.26;
@@ -1236,7 +1494,7 @@
     [0, 50, 100].forEach(xt => {
       const px = padL + (xt / 100) * pw;
       c.strokeStyle = grid; c.beginPath(); c.moveTo(px, padT); c.lineTo(px, h - padB); c.stroke();
-      c.fillStyle = muted; c.fillText(`${xt}%`, px - (xt === 100 ? 22 : (xt === 50 ? 10 : 4)), h - padB + 14);
+      c.fillStyle = muted; c.fillText(`${xt}%`, px - (xt === 100 ? 22 : (xt === 50 ? 10 : 4)), h - padB + 13);
     });
     c.strokeStyle = "rgba(128,128,128,0.34)";
     c.strokeRect(padL, padT, pw, ph);
@@ -1264,10 +1522,10 @@
       }
       c.stroke();
       c.fillStyle = cols[idx]; c.font = "600 10.5px Montserrat, sans-serif";
-      c.fillText(`${cr}C`, padL + 6 + idx * 46, padT - 6);
+      c.fillText(`${cr}C`, padL + 6 + idx * 46, padT - 5);
     });
     c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
-    c.fillText("Delivered capacity (%)", padL + pw / 2 - 56, h - 5);
+    c.fillText("Delivered capacity (%)", padL + pw / 2 - 56, h - 4);
   }
 
   function drawOperandoEchem(canvas) {
@@ -1439,19 +1697,97 @@
     c.fillText("Z = 0 (ion outlet)", 14, canvas.height - 12);
   }
 
+  function syncCompareDropdowns() {
+    const selL = document.getElementById("cmp-left-tp");
+    const selR = document.getElementById("cmp-right-tp");
+    const zL = document.getElementById("cmp-left-z");
+    const zR = document.getElementById("cmp-right-z");
+    if (state.cmpMode === "raw") {
+      const rawOpts = [
+        ["0", "68 kPa (0.008 mV/V)"],
+        ["1", "238 kPa (0.028 mV/V)"],
+        ["2", "451 kPa (0.053 mV/V)"]
+      ];
+      const prevL = selL.value, prevR = selR.value;
+      selL.innerHTML = rawOpts.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+      selR.innerHTML = rawOpts.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+      selL.value = ["0", "1", "2"].includes(prevL) ? prevL : "0";
+      selR.value = ["0", "1", "2"].includes(prevR) ? prevR : "2";
+      zL.max = "127"; zR.max = "127";
+      if (parseInt(zL.value, 10) > 127) zL.value = "64";
+      if (parseInt(zR.value, 10) > 127) zR.value = "64";
+      document.getElementById("cmp-left-ticks").innerHTML = "<span>0</span><span>64</span><span>127</span>";
+      document.getElementById("cmp-right-ticks").innerHTML = "<span>0</span><span>64</span><span>127</span>";
+    } else {
+      const runs = state.history;
+      if (!runs.length) return;
+      const prevL = selL.value, prevR = selR.value;
+      const html = runs.map(r => `<option value="${r.id}">${r.label}</option>`).join("");
+      selL.innerHTML = html;
+      selR.innerHTML = html;
+      selL.value = runs.some(r => r.id === prevL) ? prevL : runs[0].id;
+      selR.value = runs.some(r => r.id === prevR) ? prevR : runs[runs.length - 1].id;
+    }
+  }
+
+  function drawSimulatedRunOnCompareCanvas(canvas, run, yIdx) {
+    const pw = run.nx, ph = run.nz;
+    const sy = Math.max(0, Math.min(run.ny - 1, yIdx));
+    const plane = new Float32Array(ph * pw);
+    const ph2d = new Uint8Array(ph * pw);
+    let vmax = 1.4;
+    for (let r = 0; r < ph; r++) {
+      for (let cIdx = 0; cIdx < pw; cIdx++) {
+        const idx3 = (run.nz - 1 - r) * run.ny * run.nx + sy * run.nx + cIdx;
+        const idx2 = r * pw + cIdx;
+        ph2d[idx2] = run.phase[idx3];
+        const v = run.flux[idx3];
+        plane[idx2] = v;
+        if (v > vmax) vmax = v;
+      }
+    }
+    drawArray2D(canvas.getContext("2d"), canvas.width, canvas.height, plane, pw, ph, (v, i) => {
+      const p = ph2d[i];
+      if (p === 1) return [196, 204, 214];
+      if (p === 2) return [132, 148, 168];
+      return cmapRGB(v / vmax, "magma");
+    });
+  }
+
   async function renderCompareView() {
     if (state.tab !== "compare") return;
-    const tl = parseInt(document.getElementById("cmp-left-tp").value, 10);
-    const tr = parseInt(document.getElementById("cmp-right-tp").value, 10);
+    const cl = document.getElementById("cmp-left-canvas"), cr = document.getElementById("cmp-right-canvas");
+    if (state.cmpMode === "sim") {
+      if (!document.querySelector('#cmp-left-tp option[value^="run_"]')) syncCompareDropdowns();
+      const runs = state.history;
+      if (!runs.length) return;
+      const rl = runs.find(r => r.id === document.getElementById("cmp-left-tp").value) || runs[0];
+      const rr = runs.find(r => r.id === document.getElementById("cmp-right-tp").value) || runs[runs.length - 1];
+      const zL = document.getElementById("cmp-left-z"), zR = document.getElementById("cmp-right-z");
+      zL.max = String(rl.ny - 1); zR.max = String(rr.ny - 1);
+      const yl = Math.max(0, Math.min(rl.ny - 1, parseInt(zL.value, 10)));
+      const yr = Math.max(0, Math.min(rr.ny - 1, parseInt(zR.value, 10)));
+      document.getElementById("cmp-left-ticks").innerHTML = `<span>0</span><span>${Math.floor((rl.ny - 1) / 2)}</span><span>${rl.ny - 1}</span>`;
+      document.getElementById("cmp-right-ticks").innerHTML = `<span>0</span><span>${Math.floor((rr.ny - 1) / 2)}</span><span>${rr.ny - 1}</span>`;
+      drawSimulatedRunOnCompareCanvas(cl, rl, yl);
+      drawSimulatedRunOnCompareCanvas(cr, rr, yr);
+      document.getElementById("cmp-left-cap").textContent =
+        `${rl.label} · XZ slice ${yl + 1}/${rl.ny} · ε = ${(rl.porosity * 100).toFixed(1)}% · τ = ${rl.tau.toFixed(3)} · D_eff = ${(rl.dEff * 100).toFixed(1)}% · σ_eff = ${rl.sigmaZ.toFixed(4)}`;
+      document.getElementById("cmp-right-cap").textContent =
+        `${rr.label} · XZ slice ${yr + 1}/${rr.ny} · ε = ${(rr.porosity * 100).toFixed(1)}% · τ = ${rr.tau.toFixed(3)} · D_eff = ${(rr.dEff * 100).toFixed(1)}% · σ_eff = ${rr.sigmaZ.toFixed(4)}`;
+      return;
+    }
+
+    const tl = parseInt(document.getElementById("cmp-left-tp").value, 10) || 0;
+    const tr = parseInt(document.getElementById("cmp-right-tp").value, 10) || 0;
     const zl = parseInt(document.getElementById("cmp-left-z").value, 10);
     const zr = parseInt(document.getElementById("cmp-right-z").value, 10);
     const cmap = document.getElementById("xray-cmap").value;
     const [sl, sr] = await Promise.all([fetchDatasetSlice("dls_i12", tl, zl), fetchDatasetSlice("dls_i12", tr, zr)]);
-    const cl = document.getElementById("cmp-left-canvas"), cr = document.getElementById("cmp-right-canvas");
     drawArray2D(cl.getContext("2d"), cl.width, cl.height, sl.slice, sl.nx, sl.ny, (v) => cmapRGB(v / 255, cmap));
     drawArray2D(cr.getContext("2d"), cr.width, cr.height, sr.slice, sr.nx, sr.ny, (v) => cmapRGB(v / 255, cmap));
-    document.getElementById("cmp-left-cap").textContent = `${sl.tp.label} · slice ${zl}`;
-    document.getElementById("cmp-right-cap").textContent = `${sr.tp.label} · slice ${zr}`;
+    document.getElementById("cmp-left-cap").textContent = `${sl.tp.label} · XY slice ${zl} of 127 (1.6 µm/px)`;
+    document.getElementById("cmp-right-cap").textContent = `${sr.tp.label} · XY slice ${zr} of 127 (1.6 µm/px)`;
   }
 
   // Exact small-matrix linear solver for 1D Gaussian Process posterior mean & 95% credible band
@@ -1742,6 +2078,14 @@
 
   document.getElementById("theme-btn").addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   document.getElementById("intro-guide-btn").addEventListener("click", () => activateTab("guide"));
+  const introBarEl = document.getElementById("intro-bar");
+  if (sessionStorage.getItem("oi_hub_intro_dismissed") === "1" && introBarEl) {
+    introBarEl.classList.add("hidden");
+  }
+  document.getElementById("intro-dismiss-btn").addEventListener("click", () => {
+    if (introBarEl) introBarEl.classList.add("hidden");
+    sessionStorage.setItem("oi_hub_intro_dismissed", "1");
+  });
   document.querySelectorAll(".nav-tab").forEach(btn => {
     btn.addEventListener("click", () => activateTab(btn.dataset.tab));
   });
@@ -1767,10 +2111,20 @@
     });
   });
 
+  function syncKpaPills(kpaVal) {
+    const k = Math.round(Number(kpaVal));
+    document.querySelectorAll("[data-kpa-pill]").forEach(b => {
+      const pk = parseInt(b.dataset.kpaPill, 10);
+      b.classList.toggle("active", Math.abs(pk - k) <= 1);
+    });
+  }
+
   function syncGeneratorFields() {
     const kind = document.getElementById("gen-kind").value;
     document.getElementById("field-kpa").classList.toggle("hidden", !(kind === "porousdiff" || kind === "felt"));
     document.getElementById("field-eps").classList.toggle("hidden", kind === "porousdiff" || kind === "cube");
+    const pillsEl = document.getElementById("kpa-pills");
+    if (pillsEl) pillsEl.classList.toggle("hidden", kind !== "porousdiff");
     const noteEl = document.getElementById("gen-scale-note");
     if (noteEl) noteEl.classList.toggle("hidden", kind !== "porousdiff");
   }
@@ -1790,8 +2144,10 @@
       document.getElementById("inp-side").value = String(bestSide);
       document.getElementById("inp-vox").value = String(run.voxUm);
       if (run.kind === "porousdiff" || run.kind === "felt") {
-        document.getElementById("inp-kpa").value = String(Math.round(run.kpa));
-        document.getElementById("lbl-kpa").textContent = `${Math.round(run.kpa)} kPa`;
+        const rk = Math.round(run.kpa);
+        document.getElementById("inp-kpa").value = String(rk);
+        document.getElementById("lbl-kpa").textContent = `${rk} kPa`;
+        syncKpaPills(rk);
       }
       if (targetEpsPct !== undefined) {
         document.getElementById("inp-eps").value = String(targetEpsPct);
@@ -1804,7 +2160,10 @@
   document.querySelectorAll('input[name="dispMode"]').forEach(r => r.addEventListener("change", (e) => { state.dispMode = e.target.value; renderAll(); }));
   document.querySelectorAll('input[name="planeMode"]').forEach(r => r.addEventListener("change", (e) => { state.planeMode = e.target.value; renderPrimarySlice(); }));
   document.querySelectorAll('input[name="layerMode"]').forEach(r => r.addEventListener("change", (e) => { state.layerMode = e.target.value; renderPrimarySlice(); }));
-  document.getElementById("inp-kpa").addEventListener("input", (e) => { document.getElementById("lbl-kpa").textContent = `${e.target.value} kPa`; });
+  document.getElementById("inp-kpa").addEventListener("input", (e) => {
+    document.getElementById("lbl-kpa").textContent = `${e.target.value} kPa`;
+    syncKpaPills(e.target.value);
+  });
   document.getElementById("inp-eps").addEventListener("input", (e) => { document.getElementById("lbl-eps").textContent = `${e.target.value}%`; });
 
   async function runCurrentGenerator() {
@@ -1824,13 +2183,30 @@
       };
       generateAndSolveSynthetic({ kind, label: names[kind], kpa, porosity, side, voxUm, seed: state.seed });
     }
+    if (state.cmpMode === "sim") syncCompareDropdowns();
     state.dispMode = "sim";
     document.querySelector('input[name="dispMode"][value="sim"]').checked = true;
     renderAll();
   }
 
-  document.getElementById("btn-run-gen").addEventListener("click", runCurrentGenerator);
-  document.getElementById("btn-new-seed").addEventListener("click", () => { state.seed = (state.seed * 73 + 19) % 9973; runCurrentGenerator(); });
+  document.getElementById("btn-run-gen").addEventListener("click", (e) =>
+    withBusyButton(e.currentTarget, "Simulating 3D volume…", () => runCurrentGenerator())
+  );
+  document.getElementById("btn-new-seed").addEventListener("click", (e) =>
+    withBusyButton(e.currentTarget, "Solving…", () => {
+      state.seed = (state.seed * 73 + 19) % 9973;
+      return runCurrentGenerator();
+    })
+  );
+  document.querySelectorAll("[data-kpa-pill]").forEach(pill => {
+    pill.addEventListener("click", () => {
+      const kv = pill.dataset.kpaPill;
+      document.getElementById("inp-kpa").value = kv;
+      document.getElementById("lbl-kpa").textContent = `${kv} kPa`;
+      syncKpaPills(kv);
+      withBusyButton(document.getElementById("btn-run-gen"), `Solving ${kv} kPa XCT…`, () => runCurrentGenerator());
+    });
+  });
 
   function updateRoiReadouts() {
     const dsKey = document.getElementById("xray-ds").value;
@@ -1847,7 +2223,7 @@
       xNote.textContent = dsKey === "dls_i12"
         ? "Native 1.6 µm/px detector resolution (2× finer than the 3.2 µm/px binned Generate subvolumes)."
         : dsKey === "dls_i13"
-          ? "3.25 µm/px synchrotron phase-contrast capillary scan (Zenodo 10.5281/zenodo.14245751)."
+          ? "3.25 µm/px synchrotron phase-contrast catalyst capillary (Zenodo 10.5281/zenodo.14245751; non-battery packed bed)."
           : "2.0 µm/px non-local-means filtered porous electrode micro-CT stack.";
     }
   }
@@ -1880,88 +2256,94 @@
 
   document.getElementById("xray-ds").addEventListener("change", syncXrayDatasetSliders);
 
-  document.getElementById("btn-sim-roi").addEventListener("click", async () => {
-    const dsKey = document.getElementById("xray-ds").value;
-    const ds = XRAY_DATASETS[dsKey] || XRAY_DATASETS.dls_i12;
-    const tpIdx = parseInt(document.getElementById("inp-xray-tp").value, 10);
-    const zMid = parseInt(document.getElementById("inp-xray-z").value, 10);
-    const rcx = parseInt(document.getElementById("inp-roi-cx").value, 10);
-    const rcy = parseInt(document.getElementById("inp-roi-cy").value, 10);
-    const [bw, bh, bz] = ds.roiBox;
-    const x0 = Math.max(0, rcx - Math.floor(bw / 2));
-    const y0 = Math.max(0, rcy - Math.floor(bh / 2));
-    const z0 = Math.max(0, Math.min(ds.shape[0] - bz, zMid - Math.floor(bz / 2)));
+  document.getElementById("btn-sim-roi").addEventListener("click", (e) =>
+    withBusyButton(e.currentTarget, "Streaming OME-Zarr & solving…", async () => {
+      const dsKey = document.getElementById("xray-ds").value;
+      const ds = XRAY_DATASETS[dsKey] || XRAY_DATASETS.dls_i12;
+      const tpIdx = parseInt(document.getElementById("inp-xray-tp").value, 10);
+      const zMid = parseInt(document.getElementById("inp-xray-z").value, 10);
+      const rcx = parseInt(document.getElementById("inp-roi-cx").value, 10);
+      const rcy = parseInt(document.getElementById("inp-roi-cy").value, 10);
+      const [bw, bh, bz] = ds.roiBox;
+      const x0 = Math.max(0, rcx - Math.floor(bw / 2));
+      const y0 = Math.max(0, rcy - Math.floor(bh / 2));
+      const z0 = Math.max(0, Math.min(ds.shape[0] - bz, zMid - Math.floor(bz / 2)));
 
-    let sub;
-    if (dsKey === "dls_i12") {
-      // Segment on full 192x192 slices (rad = 28 px = 45 um >> fibre diameter) BEFORE ROI crop so fibres are never hollowed out
-      const [_, nyFull, nxFull] = ds.shape;
-      const hpCrop = new Float32Array(bz * bh * bw);
-      const integ = new Float64Array((nyFull + 1) * (nxFull + 1));
-      const rad = 28;
-      let hMax = -1e9;
-      for (let dz = 0; dz < bz; dz++) {
-        const { slice, nx, ny } = await fetchDatasetSlice(dsKey, tpIdx, z0 + dz);
-        integ.fill(0);
-        for (let y = 0; y < ny; y++) {
-          let rowSum = 0;
-          for (let x = 0; x < nx; x++) {
-            rowSum += slice[y * nx + x];
-            integ[(y + 1) * (nx + 1) + (x + 1)] = integ[y * (nx + 1) + (x + 1)] + rowSum;
+      let sub;
+      if (dsKey === "dls_i12") {
+        // Segment on full 192x192 slices (rad = 28 px = 45 um >> fibre diameter) BEFORE ROI crop so fibres are never hollowed out
+        const [_, nyFull, nxFull] = ds.shape;
+        const hpCrop = new Float32Array(bz * bh * bw);
+        const integ = new Float64Array((nyFull + 1) * (nxFull + 1));
+        const rad = 28;
+        let hMax = -1e9;
+        for (let dz = 0; dz < bz; dz++) {
+          const { slice, nx, ny } = await fetchDatasetSlice(dsKey, tpIdx, z0 + dz);
+          integ.fill(0);
+          for (let y = 0; y < ny; y++) {
+            let rowSum = 0;
+            for (let x = 0; x < nx; x++) {
+              rowSum += slice[y * nx + x];
+              integ[(y + 1) * (nx + 1) + (x + 1)] = integ[y * (nx + 1) + (x + 1)] + rowSum;
+            }
+          }
+          for (let dy = 0; dy < bh; dy++) {
+            const gy = Math.min(ny - 1, y0 + dy);
+            const ya = Math.max(0, gy - rad), yb = Math.min(ny, gy + rad + 1);
+            for (let dx = 0; dx < bw; dx++) {
+              const gx = Math.min(nx - 1, x0 + dx);
+              const xa = Math.max(0, gx - rad), xb = Math.min(nx, gx + rad + 1);
+              const sum = integ[yb * (nx + 1) + xb] - integ[ya * (nx + 1) + xb] - integ[yb * (nx + 1) + xa] + integ[ya * (nx + 1) + xa];
+              const bg = sum / ((yb - ya) * (xb - xa));
+              const d = slice[gy * nx + gx] - bg;
+              hpCrop[dz * bh * bw + dy * bw + dx] = d;
+              if (d > hMax) hMax = d;
+            }
           }
         }
-        for (let dy = 0; dy < bh; dy++) {
-          const gy = Math.min(ny - 1, y0 + dy);
-          const ya = Math.max(0, gy - rad), yb = Math.min(ny, gy + rad + 1);
-          for (let dx = 0; dx < bw; dx++) {
-            const gx = Math.min(nx - 1, x0 + dx);
-            const xa = Math.max(0, gx - rad), xb = Math.min(nx, gx + rad + 1);
-            const sum = integ[yb * (nx + 1) + xb] - integ[ya * (nx + 1) + xb] - integ[yb * (nx + 1) + xa] + integ[ya * (nx + 1) + xa];
-            const bg = sum / ((yb - ya) * (xb - xa));
-            const d = slice[gy * nx + gx] - bg;
-            hpCrop[dz * bh * bw + dy * bw + dx] = d;
-            if (d > hMax) hMax = d;
+        // Calibrated positive-contrast fibre threshold matching full-frame PorousDiff solid fraction (68->238->451 kPa)
+        let thr = Math.max(8.5, 0.28 * hMax);
+        for (let it = 0; it < 18; it++) {
+          let s0 = 0, c0 = 0, s1 = 0, c1 = 0;
+          for (let i = 0; i < hpCrop.length; i++) {
+            const v = Math.max(0, hpCrop[i]);
+            if (v <= thr) { s0 += v; c0++; } else { s1 += v; c1++; }
+          }
+          if (c0 === 0 || c1 === 0) break;
+          thr = Math.max(6.5, 0.42 * (s0 / c0 + s1 / c1));
+        }
+        sub = new Uint8Array(hpCrop.length);
+        for (let i = 0; i < hpCrop.length; i++) sub[i] = hpCrop[i] >= thr ? 1 : 0;
+      } else {
+        const raw = new Uint8Array(bz * bh * bw);
+        for (let dz = 0; dz < bz; dz++) {
+          const { slice, nx, ny } = await fetchDatasetSlice(dsKey, tpIdx, z0 + dz);
+          for (let dy = 0; dy < bh; dy++) {
+            for (let dx = 0; dx < bw; dx++) {
+              raw[dz * bh * bw + dy * bw + dx] = slice[Math.min(ny - 1, y0 + dy) * nx + Math.min(nx - 1, x0 + dx)];
+            }
           }
         }
+        // 3x3x3 local denoise on unfiltered phase-contrast capillary before Otsu split (eliminates salt-and-pepper speckle)
+        const clean = dsKey === "dls_i13" ? denoise3x3x3U8(raw, bz, bh, bw) : raw;
+        const thr = otsuThresholdU8(clean);
+        sub = new Uint8Array(clean.length);
+        for (let i = 0; i < clean.length; i++) sub[i] = clean[i] > thr ? 1 : 0;
       }
-      // Calibrated positive-contrast fibre threshold matching full-frame PorousDiff solid fraction (68->238->451 kPa)
-      let thr = Math.max(8.5, 0.28 * hMax);
-      for (let it = 0; it < 18; it++) {
-        let s0 = 0, c0 = 0, s1 = 0, c1 = 0;
-        for (let i = 0; i < hpCrop.length; i++) {
-          const v = Math.max(0, hpCrop[i]);
-          if (v <= thr) { s0 += v; c0++; } else { s1 += v; c1++; }
-        }
-        if (c0 === 0 || c1 === 0) break;
-        thr = Math.max(6.5, 0.42 * (s0 / c0 + s1 / c1));
-      }
-      sub = new Uint8Array(hpCrop.length);
-      for (let i = 0; i < hpCrop.length; i++) sub[i] = hpCrop[i] >= thr ? 1 : 0;
-    } else {
-      const raw = new Uint8Array(bz * bh * bw);
-      for (let dz = 0; dz < bz; dz++) {
-        const { slice, nx, ny } = await fetchDatasetSlice(dsKey, tpIdx, z0 + dz);
-        for (let dy = 0; dy < bh; dy++) {
-          for (let dx = 0; dx < bw; dx++) {
-            raw[dz * bh * bw + dy * bw + dx] = slice[Math.min(ny - 1, y0 + dy) * nx + Math.min(nx - 1, x0 + dx)];
-          }
-        }
-      }
-      const thr = otsuThresholdU8(raw);
-      sub = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) sub[i] = raw[i] > thr ? 1 : 0;
-    }
 
-    solveVolume(sub, bz, bh, bw, {
-      kind: dsKey === "dls_i12" ? "porousdiff" : "xray_roi",
-      label: `X-ray Region (${ds.tps[tpIdx].label}, ${ds.voxUm} µm)`,
-      kpa: ds.tps[tpIdx].kpa || 150,
-      voxUm: ds.voxUm
-    });
-    state.dispMode = "sim";
-    document.querySelector('input[name="dispMode"][value="sim"]').checked = true;
-    renderAll();
-  });
+      solveVolume(sub, bz, bh, bw, {
+        kind: dsKey === "dls_i12" ? "porousdiff" : "xray_roi",
+        isNonElectrode: dsKey === "dls_i13",
+        label: `X-ray Region (${ds.tps[tpIdx].label}, ${ds.voxUm} µm)`,
+        kpa: ds.tps[tpIdx].kpa || 150,
+        voxUm: ds.voxUm
+      });
+      if (state.cmpMode === "sim") syncCompareDropdowns();
+      state.dispMode = "sim";
+      document.querySelector('input[name="dispMode"][value="sim"]').checked = true;
+      renderAll();
+    })
+  );
 
   ["inp-xray-tp", "inp-xray-z", "xray-cmap", "inp-roi-cx", "inp-roi-cy"].forEach(id => {
     document.getElementById(id).addEventListener("input", () => {
@@ -1979,6 +2361,13 @@
   document.getElementById("inp-sim-slice").addEventListener("input", renderPrimarySlice);
   document.getElementById("inp-3d-angle").addEventListener("input", render3DView);
 
+  document.querySelectorAll('input[name="cmpMode"]').forEach(r => {
+    r.addEventListener("change", (e) => {
+      state.cmpMode = e.target.value;
+      syncCompareDropdowns();
+      renderCompareView();
+    });
+  });
   document.getElementById("cmp-left-z").addEventListener("input", (e) => {
     if (document.getElementById("cmp-link-z").checked) document.getElementById("cmp-right-z").value = e.target.value;
     renderCompareView();
@@ -1989,38 +2378,58 @@
   });
   ["cmp-left-tp", "cmp-right-tp"].forEach(id => document.getElementById(id).addEventListener("change", renderCompareView));
 
-  document.getElementById("btn-run-suggested").addEventListener("click", async (e) => {
-    const kpa = parseFloat(e.currentTarget.dataset.kpa || "220");
-    const run = await runRealSynchrotronFelt(kpa);
-    syncSidebarFromRun(run);
-    renderAll();
-  });
-  document.getElementById("btn-run-sweep").addEventListener("click", async () => {
-    let last = null;
-    for (const k of [68, 150, 238, 340, 451]) last = await runRealSynchrotronFelt(k);
-    syncSidebarFromRun(last);
-    renderAll();
-  });
-  document.querySelectorAll("[data-preset]").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      const p = btn.dataset.preset;
-      let run = null, epsPct;
-      if (p === "sweep") {
-        for (const k of [68, 150, 238, 340, 451]) run = await runRealSynchrotronFelt(k);
-      } else if (p === "cube") {
-        run = generateAndSolveSynthetic({ kind: "cube", label: "Straight-Channel Test Cube", kpa: 0, porosity: 1.0, side: 24, voxUm: 1.0, seed: 1 });
-      } else if (p === "spheres") {
-        epsPct = 68;
-        run = generateAndSolveSynthetic({ kind: "spheres", label: "Sphere Packing (68% pore)", kpa: 0, porosity: 0.68, side: 32, voxUm: 1.2, seed: 7 });
-      } else if (p === "cathode") {
-        epsPct = 36;
-        run = generateAndSolveSynthetic({ kind: "cathode", label: "3-Phase Cathode (36% pore)", kpa: 0, porosity: 0.36, side: 32, voxUm: 0.8, seed: 108 });
-      }
-      syncSidebarFromRun(run, epsPct);
-      state.dispMode = "sim";
-      document.querySelector('input[name="dispMode"][value="sim"]').checked = true;
+  document.getElementById("btn-run-suggested").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    const kpa = parseFloat(btn.dataset.kpa || "220");
+    withBusyButton(btn, `Solving ${Math.round(kpa)} kPa…`, async () => {
+      const run = await runRealSynchrotronFelt(kpa);
+      syncSidebarFromRun(run);
+      if (state.cmpMode === "sim") syncCompareDropdowns();
       renderAll();
     });
+  });
+  document.getElementById("btn-run-sweep").addEventListener("click", (e) =>
+    withBusyButton(e.currentTarget, "Running sweep (1/5)…", async (setProgress) => {
+      const loads = [68, 150, 238, 340, 451];
+      let last = null;
+      for (let i = 0; i < loads.length; i++) {
+        setProgress(`Running sweep (${i + 1}/5: ${loads[i]} kPa)…`);
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        last = await runRealSynchrotronFelt(loads[i]);
+      }
+      syncSidebarFromRun(last);
+      if (state.cmpMode === "sim") syncCompareDropdowns();
+      renderAll();
+    })
+  );
+  document.querySelectorAll("[data-preset]").forEach(btn => {
+    btn.addEventListener("click", () =>
+      withBusyButton(btn, "Solving…", async (setProgress) => {
+        const p = btn.dataset.preset;
+        let run = null, epsPct;
+        if (p === "sweep") {
+          const loads = [68, 150, 238, 340, 451];
+          for (let i = 0; i < loads.length; i++) {
+            setProgress(`Sweep (${i + 1}/5)…`);
+            await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+            run = await runRealSynchrotronFelt(loads[i]);
+          }
+        } else if (p === "cube") {
+          run = generateAndSolveSynthetic({ kind: "cube", label: "Straight-Channel Test Cube", kpa: 0, porosity: 1.0, side: 24, voxUm: 1.0, seed: 1 });
+        } else if (p === "spheres") {
+          epsPct = 68;
+          run = generateAndSolveSynthetic({ kind: "spheres", label: "Sphere Packing (68% pore)", kpa: 0, porosity: 0.68, side: 32, voxUm: 1.2, seed: 7 });
+        } else if (p === "cathode") {
+          epsPct = 36;
+          run = generateAndSolveSynthetic({ kind: "cathode", label: "3-Phase Cathode (36% pore)", kpa: 0, porosity: 0.36, side: 32, voxUm: 0.8, seed: 108 });
+        }
+        syncSidebarFromRun(run, epsPct);
+        if (state.cmpMode === "sim") syncCompareDropdowns();
+        state.dispMode = "sim";
+        document.querySelector('input[name="dispMode"][value="sim"]').checked = true;
+        renderAll();
+      })
+    );
   });
 
   // Spec-compliant NumPy .npy (v1/v2/v3, C/Fortran order, uint/int/float32/float64) & .raw 3D reader
@@ -2134,31 +2543,37 @@
     }
   });
   document.getElementById("inp-up-thr").addEventListener("input", (e) => { document.getElementById("lbl-up-thr").textContent = e.target.value; });
-  document.getElementById("btn-sim-upload").addEventListener("click", () => {
+  document.getElementById("btn-sim-upload").addEventListener("click", (e) => {
     const msgEl = document.getElementById("upload-msg");
     if (!state.uploadedVol) {
       msgEl.style.color = "var(--cursor-red)";
       msgEl.textContent = "Select a 3D .npy or .raw file above before running a simulation.";
       return;
     }
-    const { data, nz, ny, nx, name } = state.uploadedVol;
-    const thr = parseInt(document.getElementById("inp-up-thr").value, 10);
-    const voxUm = Math.max(0.1, parseFloat(document.getElementById("inp-up-vox").value) || 1.6);
-    const ph = new Uint8Array(data.length);
-    for (let i = 0; i < ph.length; i++) ph[i] = data[i] > thr ? 1 : 0;
-    solveVolume(ph, nz, ny, nx, { kind: "upload", label: `Uploaded (${name})`, kpa: 0, voxUm });
-    state.dispMode = "sim";
-    document.querySelector('input[name="dispMode"][value="sim"]').checked = true;
-    renderAll();
+    withBusyButton(e.currentTarget, "Simulating uploaded scan…", () => {
+      const { data, nz, ny, nx, name } = state.uploadedVol;
+      const thr = parseInt(document.getElementById("inp-up-thr").value, 10);
+      const voxUm = Math.max(0.1, parseFloat(document.getElementById("inp-up-vox").value) || 1.6);
+      const ph = new Uint8Array(data.length);
+      for (let i = 0; i < ph.length; i++) ph[i] = data[i] > thr ? 1 : 0;
+      solveVolume(ph, nz, ny, nx, { kind: "upload", label: `Uploaded (${name})`, kpa: 0, voxUm });
+      if (state.cmpMode === "sim") syncCompareDropdowns();
+      state.dispMode = "sim";
+      document.querySelector('input[name="dispMode"][value="sim"]').checked = true;
+      renderAll();
+    });
   });
 
   document.getElementById("download-btn").addEventListener("click", () => {
     if (!state.activeRun) return;
     const r = state.activeRun;
     const doc = {
-      hub_version: "0.4.3", label: r.label, shape_zyx: [r.nz, r.ny, r.nx], voxel_size_um: r.voxUm,
+      hub_version: "0.4.4", label: r.label, shape_zyx: [r.nz, r.ny, r.nx], voxel_size_um: r.voxUm,
       porosity: r.porosity, tortuosity_z: r.tau, effective_diffusivity_z: r.dEff,
-      solid_wiring_z: r.sigmaZ, effective_modulus_gpa: r.eGpa, limiting_c_rate: r.cLim
+      solid_wiring_z: r.sigmaZ, effective_modulus_gpa: r.eGpa,
+      ...(r.isNonElectrode
+        ? { specific_surface_area_inv_um: r.ssaInvUm, carman_kozeny_permeability_um2: r.permUm2 }
+        : { limiting_c_rate: r.cLim })
     };
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }));
@@ -2179,8 +2594,9 @@
     a.download = `sample_${r.nx}x${r.ny}x${r.nz}.npy`; a.click();
   });
 
-  // Instant boot onto 238 kPa real DLS I12 synchrotron felt (<120 ms), then pre-warm 68 & 451 kPa in background
+  // Instant boot onto 238 kPa real DLS I12 synchrotron felt, then pre-warm 68 & 451 kPa in background
   syncGeneratorFields();
+  syncKpaPills(238);
   document.documentElement.setAttribute("data-theme", state.theme);
   document.getElementById("theme-btn").textContent = state.theme === "dark" ? "Light mode" : "Dark mode";
   (async () => {
@@ -2189,7 +2605,8 @@
     for (const k of [68, 451]) {
       await runRealSynchrotronFelt(k, 48, false);
     }
-    if (state.tab === "plan" || state.tab === "guide") renderPoresAndPlan();
+    if (state.cmpMode === "sim") syncCompareDropdowns();
+    if (state.tab === "plan" || state.tab === "guide" || state.tab === "compare") renderAll();
   })();
 })();
 </script>
