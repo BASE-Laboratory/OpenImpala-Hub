@@ -424,15 +424,19 @@ def load_or_generate_microstructure(
                 sz = min(vol_out.shape[0], spec.shape[0])
                 sy = min(vol_out.shape[1], spec.shape[1])
                 sx = min(vol_out.shape[2], spec.shape[2])
-                solid_3d = (np.asarray(vol_out.data) > 0).astype(np.float32)
-                cy0 = max(0, (vol_out.shape[1] - sy) // 2)
-                cx0 = max(0, (vol_out.shape[2] - sx) // 2)
-                z_prof = solid_3d[:, cy0 : cy0 + sy, cx0 : cx0 + sx].mean(axis=(1, 2))
-                if vol_out.shape[0] > sz:
-                    win_scores = np.convolve(z_prof, np.ones(sz, dtype=np.float32), mode="valid")
-                    cz0 = int(np.argmax(win_scores))
-                else:
-                    cz0 = 0
+                arr_full = np.asarray(vol_out.data)
+                bulk_eps = float(np.mean(arr_full == 0))
+                cz0 = max(0, (vol_out.shape[0] - sz) // 2)
+                best_yx = (max(0, (vol_out.shape[1] - sy) // 2), max(0, (vol_out.shape[2] - sx) // 2))
+                best_err = 1e9
+                for y_cand in range(0, max(1, vol_out.shape[1] - sy + 1), 8):
+                    for x_cand in range(0, max(1, vol_out.shape[2] - sx + 1), 8):
+                        sub_eps = float(np.mean(arr_full[cz0 : cz0 + sz, y_cand : y_cand + sy, x_cand : x_cand + sx] == 0))
+                        err = abs(sub_eps - bulk_eps)
+                        if err < best_err:
+                            best_err = err
+                            best_yx = (y_cand, x_cand)
+                cy0, cx0 = best_yx
                 vol_out = vol_out[cz0 : cz0 + sz, cy0 : cy0 + sy, cx0 : cx0 + sx]
             if target_kpa > base_kpa + 12.0:
                 from .porousdiff_bridge import kinematic_compress_volume
