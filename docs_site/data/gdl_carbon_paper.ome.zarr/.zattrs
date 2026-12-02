@@ -1,0 +1,123 @@
+{
+    "basecoat_axes_by_level": {
+        "0": [
+            {
+                "kind": "space",
+                "name": "z",
+                "offset": 0.0,
+                "scale": 2.25,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "y",
+                "offset": 0.0,
+                "scale": 2.25,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "x",
+                "offset": 0.0,
+                "scale": 2.25,
+                "unit": "um"
+            }
+        ],
+        "1": [
+            {
+                "kind": "space",
+                "name": "z",
+                "offset": 1.125,
+                "scale": 4.5,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "y",
+                "offset": 1.125,
+                "scale": 4.5,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "x",
+                "offset": 1.125,
+                "scale": 4.5,
+                "unit": "um"
+            }
+        ]
+    },
+    "basecoat_centering": "cell",
+    "basecoat_provenance": {
+        "basecoat_version": "0.3.0",
+        "citation": "Tang et al., Nat. Commun. 16, 11293 (2025)",
+        "data_origin": "benchmark_xct",
+        "doi": "10.5281/zenodo.12633623",
+        "git_sha": "b01f9ac39484",
+        "license": "CC-BY-4.0",
+        "modality": "xray_micro_ct",
+        "ring_r2": 0.0229,
+        "sample": "carbon_paper_gas_diffusion_layer",
+        "written_at_utc": "2026-12-02T15:59:46.511291+00:00"
+    },
+    "multiscales": [
+        {
+            "axes": [
+                {
+                    "name": "z",
+                    "type": "space",
+                    "unit": "micrometer"
+                },
+                {
+                    "name": "y",
+                    "type": "space",
+                    "unit": "micrometer"
+                },
+                {
+                    "name": "x",
+                    "type": "space",
+                    "unit": "micrometer"
+                }
+            ],
+            "datasets": [
+                {
+                    "coordinateTransformations": [
+                        {
+                            "scale": [
+                                2.25,
+                                2.25,
+                                2.25
+                            ],
+                            "type": "scale"
+                        }
+                    ],
+                    "path": "0"
+                },
+                {
+                    "coordinateTransformations": [
+                        {
+                            "scale": [
+                                4.5,
+                                4.5,
+                                4.5
+                            ],
+                            "type": "scale"
+                        },
+                        {
+                            "translation": [
+                                1.125,
+                                1.125,
+                                1.125
+                            ],
+                            "type": "translation"
+                        }
+                    ],
+                    "path": "1"
+                }
+            ],
+            "name": "gdl_carbon_paper",
+            "type": "block_mean",
+            "version": "0.4"
+        }
+    ]
+}

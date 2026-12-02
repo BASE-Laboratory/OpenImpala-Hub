@@ -432,7 +432,10 @@ export function renderRawXctSlice2D(canvas, sliceU8, nx, ny, voxUm, {
   cmap = "grayscale",
   roiCx = null,
   roiCy = null,
-  roiSide = 64
+  roiSide = 64,
+  roiWin = null,
+  segPreview = null,
+  showSegOverlay = false
 } = {}) {
   const { c, w, h } = prepCanvas(canvas);
   c.fillStyle = "#07090E";
@@ -452,37 +455,99 @@ export function renderRawXctSlice2D(canvas, sliceU8, nx, ny, voxUm, {
   off.height = ny;
   const oc = off.getContext("2d");
   const img = oc.createImageData(nx, ny);
-  for (let i = 0; i < sliceU8.length; i++) {
-    const [r, g, b] = cmapRGB(sliceU8[i] / 255, cmap);
-    const o = i * 4;
-    img.data[o] = r; img.data[o + 1] = g; img.data[o + 2] = b; img.data[o + 3] = 255;
+  const p2d = (showSegOverlay && segPreview?.phase2d?.length === sliceU8.length) ? segPreview.phase2d : null;
+
+  for (let y = 0; y < ny; y++) {
+    const row = y * nx;
+    for (let x = 0; x < nx; x++) {
+      const i = row + x;
+      let [r, g, b] = cmapRGB(sliceU8[i] / 255, cmap);
+      if (p2d) {
+        const ph = p2d[i];
+        if (ph > 0) {
+          const edgePore = (
+            (x > 0 && p2d[i - 1] === 0) ||
+            (x + 1 < nx && p2d[i + 1] === 0) ||
+            (y > 0 && p2d[i - nx] === 0) ||
+            (y + 1 < ny && p2d[i + nx] === 0)
+          );
+          const edgeAct = ph === 1 && (
+            (x > 0 && p2d[i - 1] === 2) ||
+            (x + 1 < nx && p2d[i + 1] === 2) ||
+            (y > 0 && p2d[i - nx] === 2) ||
+            (y + 1 < ny && p2d[i + nx] === 2)
+          );
+          if (edgePore) {
+            r = 34; g = 211; b = 238;   // crisp cyan solid/binder-to-pore contour
+          } else if (edgeAct) {
+            r = 251; g = 191; b = 36;   // crisp amber active-to-binder contour
+          } else if (ph === 2) {
+            r = Math.round(r * 0.80 + 56 * 0.20);
+            g = Math.round(g * 0.80 + 189 * 0.20);
+            b = Math.round(b * 0.80 + 248 * 0.20);
+          } else {
+            r = Math.round(r * 0.84 + 34 * 0.16);
+            g = Math.round(g * 0.84 + 211 * 0.16);
+            b = Math.round(b * 0.84 + 238 * 0.16);
+          }
+        }
+      }
+      const o = i * 4;
+      img.data[o] = r; img.data[o + 1] = g; img.data[o + 2] = b; img.data[o + 3] = 255;
+    }
   }
   oc.putImageData(img, 0, 0);
   c.imageSmoothingEnabled = true;
   c.drawImage(off, dx, dy, dw, dh);
 
-  if (roiCx !== null && roiCy !== null) {
+  const sx = dw / nx, sy = dh / ny;
+  if (roiWin) {
+    const { x0, y0, wx, wy, wz, poolStride } = roiWin;
+    c.strokeStyle = "#38BDF8";
+    c.lineWidth = 2.0;
+    c.setLineDash(poolStride > 1 ? [6, 4] : []);
+    c.strokeRect(dx + x0 * sx, dy + y0 * sy, wx * sx, wy * sy);
+    c.setLineDash([]);
+    const boxUmX = Math.round(wx * voxUm);
+    const lbl = poolStride > 1
+      ? `Solve region ${wx}×${wy}×${wz} (${poolStride}× -> ${Math.floor(wx / poolStride)}×${Math.floor(wy / poolStride)}×${Math.floor(wz / poolStride)}, ${boxUmX} µm)`
+      : `ROI ${wx}×${wy}×${wz} px (${boxUmX} µm)`;
+    c.font = "600 10px IBM Plex Mono, monospace";
+    const lw = Math.min(dw - 8, c.measureText(lbl).width + 10);
+    const pillY = y0 * sy > 22 ? (dy + y0 * sy - 18) : (dy + y0 * sy + 4);
+    const pillX = Math.min(dx + dw - lw - 4, Math.max(dx + 4, dx + x0 * sx));
+    c.fillStyle = "rgba(8, 15, 28, 0.86)";
+    c.fillRect(pillX, pillY, lw, 16);
+    c.fillStyle = "#38BDF8";
+    c.fillText(lbl, pillX + 5, pillY + 11.5);
+  } else if (roiCx !== null && roiCy !== null) {
     const bw = Math.min(nx, roiSide), bh = Math.min(ny, roiSide);
     const x0 = Math.max(0, Math.min(nx - bw, roiCx - bw * 0.5));
     const y0 = Math.max(0, Math.min(ny - bh, roiCy - bh * 0.5));
-    const sx = dw / nx, sy = dh / ny;
     c.strokeStyle = "#38BDF8";
     c.lineWidth = 2.2;
     c.strokeRect(dx + x0 * sx, dy + y0 * sy, bw * sx, bh * sy);
-    const boxUm = Math.round(bw * voxUm);
-    const lbl = `ROI ${bw}³ px (${boxUm} µm)`;
+  }
+
+  if (p2d && segPreview) {
+    const bndBit = segPreview.binderFrac > 0.005 ? ` · binder ${(segPreview.binderFrac * 100).toFixed(1)}%` : "";
+    const ovTxt = `${segPreview.segLabel} · pore ε = ${(segPreview.poreFrac * 100).toFixed(1)}%${bndBit}`;
     c.font = "600 10px IBM Plex Mono, monospace";
-    const lw = c.measureText(lbl).width + 10;
-    c.fillStyle = "rgba(8, 15, 28, 0.84)";
-    c.fillRect(dx + x0 * sx, Math.max(dy + 2, dy + y0 * sy - 18), lw, 16);
-    c.fillStyle = "#38BDF8";
-    c.fillText(lbl, dx + x0 * sx + 5, Math.max(dy + 13, dy + y0 * sy - 6));
+    const tw = Math.min(dw - 12, c.measureText(ovTxt).width + 12);
+    const py = dy + dh - 44;
+    c.fillStyle = "rgba(6, 10, 18, 0.86)";
+    c.fillRect(dx + 6, py, tw, 17);
+    c.strokeStyle = "rgba(34, 211, 238, 0.65)";
+    c.lineWidth = 1;
+    c.strokeRect(dx + 6, py, tw, 17);
+    c.fillStyle = "#E2E8F0";
+    c.fillText(ovTxt, dx + 11, py + 12);
   }
 
   drawScaleBar(c, { dx, dy, dw, dh }, nx * voxUm);
   drawVerticalColorbar(c, dx + dw + 12, dy + 18, 12, Math.max(90, dh - 32), cmap, 0, 255, "I [u8]", false);
 
-  return { dx, dy, dw, dh, pw: nx, ph: ny, voxUm, sliceU8 };
+  return { dx, dy, dw, dh, pw: nx, ph: ny, voxUm, sliceU8, segPhase2d: p2d };
 }
 
 export function drawDischargeCanvas(canvas, run, theme = "light") {
