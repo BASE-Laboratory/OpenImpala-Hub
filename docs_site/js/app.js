@@ -1,12 +1,12 @@
 /**
- * Main controller for The OpenImpala Hub (`Hub 0.6.4 · OpenImpala 5.2.0`).
+ * Main controller for The OpenImpala Hub (`Hub 0.6.5 · OpenImpala 5.2.0`).
  * Coordinates the off-thread Web Worker 3D transport + `SMS` mechanics solvers,
  * synchrotron/nano-CT OME-Zarr streaming & live contour segmentation, material-locked
  * VRFB vs Li-ion electrochemistry, volumetric 3D flux ray-marching, and Python / JSON exports.
  */
 
-import { executePipelineSync, executeSmsOnlySync } from "./worker_engine.js?v=0.6.4";
-import { autoVoxelSizeUm } from "./generators.js?v=0.6.4";
+import { executePipelineSync, executeSmsOnlySync } from "./worker_engine.js?v=0.6.5";
+import { autoVoxelSizeUm } from "./generators.js?v=0.6.5";
 import {
   XCT_DATASETS,
   fetchXctSlice,
@@ -15,7 +15,7 @@ import {
   resolveXctRoiWindow,
   encodeNpyUint8,
   parseNpyArrayBuffer
-} from "./zarr_io.js?v=0.6.4";
+} from "./zarr_io.js?v=0.6.5";
 import {
   renderSimulatedSlice2D,
   renderRawXctSlice2D,
@@ -23,13 +23,13 @@ import {
   drawOverpotentialAndConnectivityCanvas,
   drawPlanGpCanvas,
   prepCanvas
-} from "./render2d.js?v=0.6.4";
-import { renderVolume3D } from "./render3d.js?v=0.6.4";
+} from "./render2d.js?v=0.6.5";
+import { renderVolume3D } from "./render3d.js?v=0.6.5";
 import {
   buildPythonReproduceScript,
   buildBpxJson,
   buildTransportMetricsJson
-} from "./python_snippet.js?v=0.6.4";
+} from "./python_snippet.js?v=0.6.5";
 
 const state = {
   theme: localStorage.getItem("oi_hub_theme") === "dark" ? "dark" : "light",
@@ -74,7 +74,7 @@ const pendingWorkerReqs = new Map();
 
 function initWorker() {
   try {
-    const w = new Worker(new URL("./worker_engine.js?v=0.6.4", import.meta.url), { type: "module" });
+    const w = new Worker(new URL("./worker_engine.js?v=0.6.5", import.meta.url), { type: "module" });
     solverWorker = w;
     workerReadyPromise = new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), 1200);
@@ -450,13 +450,13 @@ async function simulateSelectedXctRegion(btn = null) {
     run.rawVol = ext.rawRoi;
     recordRun(run);
 
-    // Stay on XY at the exact matching Z slice (with crisp un-blurred X-ray solid texture) so
+    // Stay on XY at the exact matching Z slice (with anti-aliased Marching Squares contours) so
     // switching from Raw X-ray scan -> Simulated 3D run aligns 1-to-1 with the radiograph!
     state.dispMode = "sim";
     state.planeMode = "xy";
-    state.smoothPores = false;
+    state.smoothPores = true;
     const smChk = document.getElementById("chk-smooth-pores");
-    if (smChk) smChk.checked = false;
+    if (smChk) smChk.checked = true;
     document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "sim"));
     document.querySelectorAll("[data-plane]").forEach((b) => b.classList.toggle("active", b.dataset.plane === "xy"));
     const matchedZ = Math.max(0, Math.min(run.nz - 1, Math.floor((cz - ext.bounds.z0) / ext.poolStride)));
@@ -485,20 +485,32 @@ async function renderPrimaryViewport() {
     const roiCy = parseInt(document.getElementById("inp-roi-cy").value, 10);
     const roiMode = document.getElementById("inp-roi-side").value || "full2x";
 
-    const { slice, ny, nx, ds, telemetry } = await fetchXctSlice(dsKey, zIdx);
+    const { slice, labelSlice, ny, nx, ds, telemetry } = await fetchXctSlice(dsKey, zIdx);
     state.lastXraySlice = slice;
     const roiWin = resolveXctRoiWindow(ds, { cx: roiCx, cy: roiCy, cz: zIdx, roiMode });
     const segPreview = segmentSlicePreview2D(slice, ny, nx, ds, {
       segMode: state.xraySegMode,
       manualThresh: state.xrayManualThr,
-      invertPhase: state.xrayInvert
+      invertPhase: state.xrayInvert,
+      labelSliceU8: labelSlice
     });
     const thrReadout = document.getElementById("val-xray-seg-thr");
-    if (thrReadout && segPreview.thresholds.length) {
-      thrReadout.textContent = segPreview.thresholds.length === 2
-        ? `T = [${segPreview.thresholds[0]}, ${segPreview.thresholds[1]}]`
-        : `T = ${segPreview.thresholds[0]}`;
+    if (thrReadout) {
+      if (segPreview.thresholds.length === 2) {
+        thrReadout.textContent = segPreview.mode === "curated_3d"
+          ? `3D [${segPreview.thresholds[0]}, ${segPreview.thresholds[1]}]`
+          : `T = [${segPreview.thresholds[0]}, ${segPreview.thresholds[1]}]`;
+      } else if (segPreview.thresholds.length === 1) {
+        thrReadout.textContent = segPreview.mode === "curated_3d"
+          ? `3D (T≈${segPreview.thresholds[0]})`
+          : `T = ${segPreview.thresholds[0]}`;
+      } else {
+        thrReadout.textContent = "3D labels/phase";
+      }
     }
+
+    document.getElementById("sample-subtitle").textContent =
+      `${ds.shortLabel} · ${nx}×${ny}×${ds.shape[0]} px @ ${ds.voxUm.toFixed(2)} µm/px [Raw X-ray CT · ${segPreview.segLabel}]`;
 
     state.lastSliceHit = renderRawXctSlice2D(canvas, slice, nx, ny, ds.voxUm, {
       cmap,
@@ -593,16 +605,63 @@ function renderSummaryTables() {
   const run = state.activeRun;
   if (!run) return;
 
-  const provMap = {
-    calibrated_synthetic: "Calibrated synthetic",
-    illustrative_synthetic: "Illustrative synthetic",
-    benchmark_xct: "Real X-ray CT",
-    analytical_verification: "Analytical check",
-    user_upload: "Uploaded .npy"
-  };
-  const provBadge = provMap[run.provenance] || "3D simulation";
-  document.getElementById("sample-subtitle").textContent =
-    `${run.label} · ${run.nx}×${run.ny}×${run.nz} px @ ${run.voxUm.toFixed(2)} µm/px [${provBadge}]`;
+  const activeDsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
+  const activeDs = XCT_DATASETS[activeDsKey] || XCT_DATASETS.dls_i12_451;
+  const isRawXrayView = state.dispMode === "xray" && state.tab === "explore";
+  const isUnsolvedXrayView = isRawXrayView && run.xctKey !== activeDsKey;
+  const transHead = document.getElementById("right-transport-heading");
+  const anaWrap = document.getElementById("right-analytic-wrap");
+
+  if (isRawXrayView) {
+    document.getElementById("sample-subtitle").textContent =
+      `${activeDs.shortLabel} · ${activeDs.shape[2]}×${activeDs.shape[1]}×${activeDs.shape[0]} px @ ${activeDs.voxUm.toFixed(2)} µm/px [Raw X-ray CT]`;
+  } else {
+    const provMap = {
+      calibrated_synthetic: "Calibrated synthetic",
+      illustrative_synthetic: "Illustrative synthetic",
+      benchmark_xct: "Real X-ray CT",
+      analytical_verification: "Analytical check",
+      user_upload: "Uploaded .npy"
+    };
+    const provBadge = provMap[run.provenance] || "3D simulation";
+    document.getElementById("sample-subtitle").textContent =
+      `${run.label} · ${run.nx}×${run.ny}×${run.nz} px @ ${run.voxUm.toFixed(2)} µm/px [${provBadge}]`;
+  }
+
+  if (isUnsolvedXrayView) {
+    if (transHead) transHead.textContent = "Active 3D X-ray CT scan";
+    const [nz, ny, nx] = activeDs.shape;
+    const scanRows = [
+      [
+        "Native 3D tomogram",
+        `Physical field of view ${(nx * activeDs.voxUm).toFixed(0)} × ${(ny * activeDs.voxUm).toFixed(0)} × ${(nz * activeDs.voxUm).toFixed(0)} µm`,
+        `${nx}×${ny}×${nz} px @ ${activeDs.voxUm.toFixed(2)} µm/px`
+      ],
+      [
+        "3D OME-Zarr segmentation",
+        "Curated 3D labels/phase multiscale store streamed with raw greyscale chunks",
+        activeDs.curatedSegLabel
+      ],
+      [
+        "3D transport & SMS status",
+        "Click \"Segment & Solve 3D XCT ROI\" on the left to compute τ_Z, D_eff, and σ_vM",
+        "Ready to solve"
+      ]
+    ];
+    document.getElementById("results-table").innerHTML = scanRows.map(([n, h, v]) =>
+      `<tr><td><span class="metric-name">${n}</span><span class="metric-hint">${h}</span></td><td class="metric-val">${v}</td></tr>`
+    ).join("");
+    document.getElementById("mechanics-box")?.classList.add("hidden");
+    anaWrap?.classList.add("hidden");
+    document.getElementById("right-sim-box")?.classList.add("hidden");
+    document.getElementById("right-xray-box")?.classList.remove("hidden");
+    return;
+  }
+
+  if (transHead) {
+    transHead.textContent = isRawXrayView ? "3D transport properties (solved ROI)" : "3D transport properties";
+  }
+  anaWrap?.classList.remove("hidden");
 
   const expBtn = document.getElementById("btn-export-json");
   if (expBtn) {
@@ -960,7 +1019,7 @@ function renderValidationTab() {
     {
       key: "i12_xct",
       title: "4. Diamond Light Source I12 carbon felt XCT (451 kPa)",
-      desc: "Segments the full Z-destriped synchrotron micro-CT scan at 1× native 1.30 µm/px resolution (halo-suppressed Otsu T = 142, 2× majority-pooled 96×96×64) against compiled C++ AMReX OpenImpala 5.2.0 reference (τ_Z = 1.505, ε = 69.2%).",
+      desc: "Streams the Z-destriped synchrotron micro-CT scan with 3D Paganin phase-retrieved OME-Zarr labels/phase (1.30 µm/px, 2× majority-pooled 96×96×64) against compiled C++ AMReX OpenImpala 5.2.0 reference (τ_Z = 1.474, ε = 68.2%).",
       btn: "Run DLS I12 reference check"
     }
   ];
@@ -1033,16 +1092,16 @@ async function runValidationBenchmark(key, btn) {
       }, onProg);
       summaryStr = `τ_Z = ${run.tau.toFixed(3)} · Peak throat flux = ${run.zoomRoi.peakFlux.toFixed(1)}× · |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%`;
     } else {
-      // Sync sidebar directly to Real XCT -> DLS I12 451 kPa (full2x, halo-suppressed Otsu) so controls match active results
+      // Sync sidebar directly to Real XCT -> DLS I12 451 kPa (full2x, 3D Paganin OME-Zarr labels/phase)
       document.getElementById("xray-ds").value = "dls_i12_451";
       await syncXrayControlsToDataset();
       document.getElementById("inp-roi-side").value = "full2x";
-      document.getElementById("xray-seg-mode").value = "phase_contrast";
-      state.xraySegMode = "phase_contrast";
+      document.getElementById("xray-seg-mode").value = "auto";
+      state.xraySegMode = "auto";
       syncXrayRoiSliderVisibility();
       switchSourceMode("xray", { keepSimView: true });
 
-      const ext = await extractXctRoiPhaseVolume("dls_i12_451", { roiMode: "full2x", segMode: "phase_contrast" });
+      const ext = await extractXctRoiPhaseVolume("dls_i12_451", { roiMode: "full2x", segMode: "auto" });
       run = await runSolverJob({
         id: "val_dls_i12_451_full2x",
         label: "DLS I12 Carbon Felt (451 kPa) · Full Scan 2×",
@@ -1058,16 +1117,16 @@ async function runValidationBenchmark(key, btn) {
         cbdDiffusivity: 0.0
       }, onProg);
       run.rawVol = ext.rawRoi;
-      const cppRef = 1.505;
+      const cppRef = 1.474;
       const relDiff = (((run.tau - cppRef) / cppRef) * 100).toFixed(1);
       summaryStr = `ε = ${(run.porosity * 100).toFixed(1)}% · τ_Z = ${run.tau.toFixed(3)} vs C++ AMReX ${cppRef} (${relDiff >= 0 ? "+" : ""}${relDiff}%) · σ_eff = ${run.sigmaZ.toFixed(4)}`;
     }
     recordRun(run);
     state.dispMode = "sim";
     state.planeMode = isRealXct ? "xy" : "xz";
-    state.smoothPores = !isRealXct;
+    state.smoothPores = true;
     const smChk = document.getElementById("chk-smooth-pores");
-    if (smChk) smChk.checked = state.smoothPores;
+    if (smChk) smChk.checked = true;
     document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "sim"));
     document.querySelectorAll("[data-plane]").forEach((b) => b.classList.toggle("active", b.dataset.plane === state.planeMode));
     const sl = document.getElementById("inp-sim-slice");

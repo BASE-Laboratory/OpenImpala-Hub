@@ -222,6 +222,9 @@ def test_v063_curated_real_xct_datasets_and_segmentation_models() -> None:
         "openimpala_ceramic_100.ome.zarr",
     ]:
         assert (data_dir / store_name / "0" / ".zarray").is_file(), f"Missing {store_name}"
+        assert (data_dir / store_name / "labels" / "phase" / "0" / ".zarray").is_file(), f"Missing labels/phase in {store_name}"
+        lbl_vol = bc.read_ome_zarr(data_dir / store_name, label="phase")
+        assert lbl_vol.data.ndim == 3
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -249,20 +252,28 @@ function counts(phase) {{
   return {{ pore: p0 / n, solid: p1 / n, binder: p2 / n }};
 }}
 
-const i12 = await extractXctRoiPhaseVolume("dls_i12_451", {{ roiMode: "full2x", segMode: "phase_contrast" }});
-const nmc = await extractXctRoiPhaseVolume("nmc_cathode_nanoct", {{ roiMode: "full2x", segMode: "multi_otsu_3phase" }});
-const gdl = await extractXctRoiPhaseVolume("gdl_carbon_paper", {{ roiMode: "full2x", segMode: "phase_contrast" }});
-const i13Full = await extractXctRoiPhaseVolume("dls_i13_zn13x", {{ roiMode: "full2x", segMode: "global_otsu" }});
+const i12 = await extractXctRoiPhaseVolume("dls_i12_451", {{ roiMode: "full2x", segMode: "auto" }});
+const nmc = await extractXctRoiPhaseVolume("nmc_cathode_nanoct", {{ roiMode: "full2x", segMode: "auto" }});
+const gdl = await extractXctRoiPhaseVolume("gdl_carbon_paper", {{ roiMode: "full2x", segMode: "auto" }});
+const i13Full = await extractXctRoiPhaseVolume("dls_i13_zn13x", {{ roiMode: "full2x", segMode: "auto" }});
 // Uniform interior Zeolite 13X crystal ROI (previously produced 50/50 salt-and-pepper noise!)
 const i13Interior = await extractXctRoiPhaseVolume("dls_i13_zn13x", {{
-  cx: 245, cy: 165, cz: 24, roiMode: "64", segMode: "global_otsu"
+  cx: 245, cy: 165, cz: 24, roiMode: "64", segMode: "auto"
 }});
-const cer = await extractXctRoiPhaseVolume("oi_ceramic_100", {{ roiMode: "full2x", segMode: "global_otsu" }});
+const cer = await extractXctRoiPhaseVolume("oi_ceramic_100", {{ roiMode: "full2x", segMode: "auto" }});
+const slI12Z53 = await fetchXctSlice("dls_i12_451", 53);
+const prevI12Z53 = segmentSlicePreview2D(slI12Z53.slice, slI12Z53.ny, slI12Z53.nx, slI12Z53.ds, {{
+  segMode: "auto", labelSliceU8: slI12Z53.labelSlice
+}});
 const slNmc = await fetchXctSlice("nmc_cathode_nanoct", 48);
-const prevNmc = segmentSlicePreview2D(slNmc.slice, slNmc.ny, slNmc.nx, slNmc.ds, {{ segMode: "multi_otsu_3phase" }});
+const prevNmc = segmentSlicePreview2D(slNmc.slice, slNmc.ny, slNmc.nx, slNmc.ds, {{
+  segMode: "auto", labelSliceU8: slNmc.labelSlice
+}});
 
 console.log(JSON.stringify({{
   i12: counts(i12.phase),
+  i12Mode: i12.segModeUsed,
+  i12Z53CoreSolid: prevI12Z53.phase2d[68 * 192 + 90],
   nmc: counts(nmc.phase),
   gdl: counts(gdl.phase),
   i13Full: counts(i13Full.phase),
@@ -280,19 +291,21 @@ console.log(JSON.stringify({{
         )
         res = json.loads(proc.stdout.strip().splitlines()[-1])
 
-        # 1. DLS I12 451 kPa full2x halo-suppressed Otsu (T=142): ~69.2% pore
+        # 1. DLS I12 451 kPa 3D Paganin phase retrieval (labels/phase): ~68.2% 2x pore, zero Fresnel notch on z=53!
+        assert res["i12Mode"] == "curated_3d"
+        assert res["i12Z53CoreSolid"] == 1
         assert 0.65 <= res["i12"]["pore"] <= 0.74
-        # 2. NMC cathode nano-CT 3-phase Multi-Otsu: realistic pore (~31%), binder (~28%), active (~41%)
+        # 2. NMC cathode nano-CT 3D-TV Multi-Otsu: realistic pore (~31.5%), binder (~27.9%), active (~40.5%)
         assert 0.22 <= res["nmc"]["pore"] <= 0.40
         assert 0.16 <= res["nmc"]["binder"] <= 0.38
         assert 0.30 <= res["nmc"]["solid"] <= 0.52
         assert len(res["nmcPreviewThresholds"]) == 2
-        # 3. Carbon-paper GDL micro-CT: open macro-pores preserved (~78% pore, never filled into solid!)
+        # 3. Carbon-paper GDL micro-CT: open macro-pores preserved (~75.6% pore, never filled into solid!)
         assert 0.70 <= res["gdl"]["pore"] <= 0.86
-        # 4. DLS I13-2 Zeolite 13X: interior crystal ROI is >95% solid (97.0%, zero 50/50 photon-noise static!)
-        assert 0.45 <= res["i13Full"]["pore"] <= 0.66
-        assert res["i13Interior"]["solid"] >= 0.95
-        # 5. OpenImpala 2-phase benchmark 100^3: fixed polarity -> ~60.2% raw / ~57.5% 2x majority-pooled pore (NOT inverted 39.8% pore!)
+        # 4. DLS I13-2 Zeolite 13X: interior crystal ROI is >96% solid (96.9%, zero 50/50 photon-noise static!)
+        assert 0.45 <= res["i13Full"]["pore"] <= 0.68
+        assert res["i13Interior"]["solid"] >= 0.96
+        # 5. OpenImpala 2-phase benchmark 100^3: fixed polarity -> ~60.2% raw / ~57.5% 2x majority-pooled pore
         assert 0.55 <= res["cer"]["pore"] <= 0.66
     finally:
         httpd.shutdown()

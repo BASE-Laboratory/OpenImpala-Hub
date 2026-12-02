@@ -1,21 +1,23 @@
 """Package verified real synchrotron & nano/micro-CT datasets into compact RFC 1950 `zlib` OME-Zarr v0.4 stores.
 
-Enforces an automated tomographic ring-artifact quality gate (`radial_ring_r2 < 0.08` via
-`basecoat.detect_ring_center_yx`), per-Z-slice quantile destriping, and `basecoat.detrend_radial_cupping`
-+ `basecoat.remove_rings_polar_conservative` before staging greyscale subvolumes.
+Each store is written as a canonical `basecoat.VolumeSet` containing BOTH:
+- Root multiscale greyscale radiograph (`0/`, `1/`), AND
+- `labels/phase/` multiscale phase segmentation (`0/`, `1/`) computed offline via 3D Paganin
+  inline phase retrieval (`(1 + alpha |k|^2)^-1`, Paganin et al. 2002) or 3D Total-Variation
+  edge-preserving denoising (`denoise_tv_chambolle`) + morphological cleanup.
 
-Curated OME-Zarr v0.4 stores in `docs_site/data/` (total < 9 MB across git, Docker, and GitHub Pages):
-1. `dls_i12_451kpa.ome.zarr`: Off-axis Diamond Light Source `I12` Virgin PAN Carbon Felt at `451 kPa`
-   (`128 x 192 x 192` at `1.30 um/px`, Z-destriped + polar de-ringed via `basecoat`).
+Curated OME-Zarr v0.4 stores in `docs_site/data/`:
+1. `dls_i12_451kpa.ome.zarr`: Diamond Light Source `I12` Virgin PAN Carbon Felt at `451 kPa`
+   (`128 x 192 x 192` at `1.30 um/px`, Z-destriped + polar de-ringed + 3D Paganin `labels/phase`).
 2. `nmc_cathode_nanoct.ome.zarr`: Commercial cracked polycrystalline NMC Li-ion battery cathode
    dual-mode X-ray nano-CT (`96 x 176 x 192` at `0.26 um/px`, CC-BY-4.0, Tang et al.,
-   Nature Communications 16, 11293 (2025), DOI 10.5281/zenodo.12633623).
+   Nature Communications 16, 11293 (2025), DOI 10.5281/zenodo.12633623, 3-phase `labels/phase`).
 3. `gdl_carbon_paper.ome.zarr`: Toray carbon-paper fuel-cell / flow-electrode gas diffusion layer
    micro-CT (`40 x 256 x 256` at `2.25 um/px`, CC-BY-4.0, Tang et al., Nature Communications 16,
-   11293 (2025), DOI 10.5281/zenodo.12633623).
+   11293 (2025), DOI 10.5281/zenodo.12633623, 3D Paganin `labels/phase`).
 4. `dls_i13_zn13x_capillary.ome.zarr`: Diamond Light Source `I13-2` Zeolite 13X capillary +
    `500 um` ruby fiducial (`48 x 400 x 400` at `3.25 um/px`, CC-BY-4.0, Green et al.,
-   Scientific Data 12, 329 (2025), DOI 10.5281/zenodo.14245751).
+   Scientific Data 12, 329 (2025), DOI 10.5281/zenodo.14245751, 3D-TV `labels/phase`).
 5. `openimpala_ceramic_100.ome.zarr`: Canonical `OpenImpala` `100 x 100 x 100` (`1.0 um/px`)
    two-phase reference benchmark (`SampleData_2Phase_stack_3d_1bit.tif`, `60.2%` pore / `39.8%` solid).
 """
@@ -30,18 +32,21 @@ import zlib
 
 from basecoat import (
     Volume,
+    VolumeSet,
     detect_ring_center_yx,
     detrend_radial_cupping,
-    open_volume,
     read_ome_zarr,
     remove_rings_polar_conservative,
     write_ome_zarr,
 )
 import numpy as np
-from PIL import Image, ImageSequence
-from scipy.ndimage import convolve, gaussian_filter
-from skimage.filters import threshold_otsu
 import openimpala as oi
+from PIL import Image, ImageSequence
+from scipy.fft import fftfreq, irfftn, rfftfreq, rfftn
+from scipy.ndimage import binary_closing, binary_opening, gaussian_filter
+from skimage.filters import threshold_multiotsu, threshold_otsu
+from skimage.morphology import ball, remove_small_holes, remove_small_objects
+from skimage.restoration import denoise_tv_chambolle
 import tifffile as tiff
 
 MAX_ALLOWED_RING_R2 = 0.08
@@ -75,6 +80,64 @@ def radial_ring_r2(vol_zyx: np.ndarray, center_yx: tuple[float, float] | None = 
     ring_map = radial_prof[rr]
     r2 = float(np.var(ring_map) / tot_var)
     return r2, (cy, cx)
+
+
+def paganin_phase_retrieve_3d(vol_u8: np.ndarray, alpha: float = 16.0, bg_sigma: float = 28.0) -> np.ndarray:
+    """3D single-distance Paganin phase retrieval `(1 + alpha |k|^2)^-1` inverting Fresnel edge fringes."""
+    pad = np.pad(vol_u8.astype(np.float32), 16, mode="reflect")
+    nz, ny, nx = pad.shape
+    kz = fftfreq(nz)[:, None, None] * (2.0 * np.pi)
+    ky = fftfreq(ny)[None, :, None] * (2.0 * np.pi)
+    kx = rfftfreq(nx)[None, None, :] * (2.0 * np.pi)
+    k2 = kz**2 + ky**2 + kx**2
+    pag = irfftn(rfftn(pad) / (1.0 + alpha * k2), s=pad.shape)[16:-16, 16:-16, 16:-16]
+    if bg_sigma > 0:
+        bg = gaussian_filter(pag, sigma=bg_sigma)
+        pag = pag - 0.55 * (bg - float(np.median(pag)))
+    lo, hi = np.percentile(pag, [1.0, 99.5])
+    return np.clip(np.rint((pag - lo) / max(float(hi - lo), 1.0e-3) * 255.0), 0, 255).astype(np.uint8)
+
+
+def segment_i12_paganin_3d(vol_u8: np.ndarray) -> np.ndarray:
+    """Segment DLS I12 carbon felt via 3D Paganin phase retrieval + 3D morphological closing/opening."""
+    pag = paganin_phase_retrieve_3d(vol_u8, alpha=16.0, bg_sigma=28.0)
+    thr = int(threshold_otsu(pag)) + 6
+    seg = binary_opening(binary_closing(pag > thr, structure=ball(1)), structure=ball(1))
+    seg = remove_small_holes(remove_small_objects(seg, max_size=120), max_size=120)
+    return seg.astype(np.uint8)
+
+
+def segment_nmc_3phase_tv_3d(vol_u8: np.ndarray) -> np.ndarray:
+    """Segment 3-phase NMC nano-CT (`0=pore`, `1=active`, `2=binder`) via 3D TV + Multi-Otsu."""
+    tv = np.clip(
+        np.rint(denoise_tv_chambolle(vol_u8.astype(np.float32) / 255.0, weight=0.055, max_num_iter=25) * 255.0),
+        0,
+        255,
+    ).astype(np.uint8)
+    t1, t2 = threshold_multiotsu(tv, classes=3)
+    active = remove_small_objects(tv > t2, max_size=18)
+    solid_or_bnd = remove_small_objects(tv > t1, max_size=18)
+    return np.where(active, 1, np.where(solid_or_bnd, 2, 0)).astype(np.uint8)
+
+
+def segment_gdl_paganin_3d(vol_u8: np.ndarray) -> np.ndarray:
+    """Segment Toray carbon-paper GDL via gentle 3D Paganin phase retrieval preserving open macro-pores."""
+    pag = paganin_phase_retrieve_3d(vol_u8, alpha=2.2, bg_sigma=32.0)
+    thr = int(threshold_otsu(pag)) + 6
+    seg = remove_small_holes(remove_small_objects(pag > thr, max_size=35), max_size=20)
+    return seg.astype(np.uint8)
+
+
+def segment_i13_tv_otsu_3d(vol_u8: np.ndarray) -> np.ndarray:
+    """Segment DLS I13-2 capillary + ruby + Zeolite 13X bead via 3D TV shot-noise suppression + Otsu."""
+    tv = np.clip(
+        np.rint(denoise_tv_chambolle(vol_u8.astype(np.float32) / 255.0, weight=0.075, max_num_iter=25) * 255.0),
+        0,
+        255,
+    ).astype(np.uint8)
+    thr = int(threshold_otsu(tv))
+    seg = remove_small_holes(remove_small_objects(tv > thr, max_size=50), max_size=50)
+    return seg.astype(np.uint8)
 
 
 def _reencode_level_zlib(level_dir: Path, arr: np.ndarray, chunks: tuple[int, int, int]) -> None:
@@ -123,21 +186,43 @@ def _write_zlib_ome_zarr(
     voxel_um: float,
     chunks: tuple[int, int, int],
     provenance: dict,
+    phase_u8: np.ndarray | None = None,
     label_names: dict[int, str] | None = None,
 ) -> None:
-    vol = Volume.from_array(
-        np.ascontiguousarray(arr_u8, dtype=np.uint8),
+    arr0 = np.ascontiguousarray(arr_u8, dtype=np.uint8)
+    img_vol = Volume.from_array(
+        arr0,
         voxel_size_um=(voxel_um, voxel_um, voxel_um),
-        label_names=label_names,
+        label_names=label_names if phase_u8 is None else None,
         provenance=provenance,
     )
-    write_ome_zarr(vol, store_path, multiscale_levels=2, chunks=chunks, overwrite=True)
-    with open_volume(store_path) as lv0:
-        arr0 = np.asarray(lv0.read_region((slice(None), slice(None), slice(None))).data, dtype=np.uint8)
+    if phase_u8 is not None:
+        p0 = np.ascontiguousarray(phase_u8, dtype=np.uint8)
+        lbl_vol = Volume.from_array(
+            p0,
+            voxel_size_um=(voxel_um, voxel_um, voxel_um),
+            label_names=label_names or {0: "pore", 1: "solid"},
+            provenance={"segmentation": provenance.get("segmentation", "curated_3d_phase")},
+        )
+        source = VolumeSet(img_vol, labels={"phase": lbl_vol})
+    else:
+        p0 = None
+        source = img_vol
+
+    write_ome_zarr(source, store_path, multiscale_levels=2, chunks=chunks, overwrite=True)
     arr1 = arr0[::2, ::2, ::2]
     c1 = (max(1, chunks[0] // 2), max(1, chunks[1] // 2), max(1, chunks[2] // 2))
     _reencode_level_zlib(store_path / "0", arr0, chunks)
     _reencode_level_zlib(store_path / "1", arr1, c1)
+
+    if p0 is not None:
+        lbl_dir = store_path / "labels" / "phase"
+        p1 = np.asarray(read_ome_zarr(store_path, label="phase", level=1).data, dtype=np.uint8)
+        _reencode_level_zlib(lbl_dir / "0", p0, chunks)
+        _reencode_level_zlib(lbl_dir / "1", p1, c1)
+        rt_lbl = read_ome_zarr(store_path, label="phase")
+        assert np.array_equal(np.asarray(rt_lbl.data), p0)
+
     rt = read_ome_zarr(store_path)
     assert rt.shape == arr0.shape
     assert np.array_equal(np.asarray(rt.data), arr0)
@@ -159,17 +244,11 @@ def _destripe_z_quantiles(arr: np.ndarray, q_lo: float = 20.0, q_hi: float = 85.
     return (f - plo) * ((med_hi - med_lo) / np.maximum(phi - plo, 1.0e-3)) + med_lo
 
 
-def _stage_i12_phase_for_python_gallery(crop_u8: np.ndarray, pd_dir: Path, r2_val: float) -> None:
-    """Stage `1.30 um/px` segmented centre `64^3` ROI in `data/porousdiff/` for Python Dash gallery."""
-    w = np.ones((3, 3, 3), dtype=np.float32)
-    w[1, 1, 1] = 4.0
-    w /= w.sum()
-    roi = crop_u8[32:96, 64:128, 64:128]
-    filt = np.rint(convolve(roi.astype(np.float32), w, mode="nearest")).astype(np.uint8)
-    th = threshold_otsu(filt)
-    phase_u8 = (filt > th).astype(np.uint8)
+def _stage_i12_phase_for_python_gallery(phase_full_u8: np.ndarray, pd_dir: Path, r2_val: float) -> None:
+    """Stage `1.30 um/px` Paganin-segmented centre `64^3` ROI in `data/porousdiff/` for Python Dash gallery."""
+    roi_phase = phase_full_u8[32:96, 64:128, 64:128]
     _write_zlib_ome_zarr(
-        phase_u8,
+        roi_phase,
         pd_dir / "dls_i12_451kpa_phase.ome.zarr",
         voxel_um=DLS_I12_VOXEL_UM,
         chunks=(32, 64, 64),
@@ -178,14 +257,14 @@ def _stage_i12_phase_for_python_gallery(crop_u8: np.ndarray, pd_dir: Path, r2_va
             "data_origin": "benchmark_xct",
             "beamline": "DLS_I12",
             "clamping_kpa": 451.0,
-            "porosity": round(float((phase_u8 == 0).mean()), 4),
+            "porosity": round(float((roi_phase == 0).mean()), 4),
             "ring_r2": round(r2_val, 4),
         },
     )
 
 
 def _clean_and_stage_i12_451kpa(npz_path: Path, data_dir: Path, pd_dir: Path) -> dict:
-    """Apply Z-destriping + `basecoat` cupping & conservative polar ring removal to `451 kPa` PAN felt."""
+    """Apply Z-destriping + polar ring removal + 3D Paganin `labels/phase` to `451 kPa` PAN felt."""
     npz = np.load(npz_path)
     crop_f = _destripe_z_quantiles(np.asarray(npz["crop_3d"], dtype=np.float32), q_lo=20.0, q_hi=85.0)
     cy, cx = detect_ring_center_yx(crop_f)[:2]
@@ -198,11 +277,14 @@ def _clean_and_stage_i12_451kpa(npz_path: Path, data_dir: Path, pd_dir: Path) ->
         )
 
     crop_u8 = _stretch_to_u8(cleaned, p_lo=1.0, p_hi=99.5)
+    phase_u8 = segment_i12_paganin_3d(crop_u8)
     _write_zlib_ome_zarr(
         crop_u8,
         data_dir / "dls_i12_451kpa.ome.zarr",
         voxel_um=DLS_I12_VOXEL_UM,
         chunks=(16, 192, 192),
+        phase_u8=phase_u8,
+        label_names={0: "pore", 1: "carbon_fiber"},
         provenance={
             "data_origin": "benchmark_xct",
             "beamline": "DLS_I12",
@@ -210,14 +292,16 @@ def _clean_and_stage_i12_451kpa(npz_path: Path, data_dir: Path, pd_dir: Path) ->
             "clamping_kpa": 451.0,
             "ring_r2": round(r2_after, 4),
             "dering_filter": "z_quantile_destripe+basecoat.remove_rings_polar_conservative",
+            "segmentation": "3d_paganin_phase_retrieval_alpha16+morphological_open_close",
         },
     )
-    _stage_i12_phase_for_python_gallery(crop_u8, pd_dir, r2_after)
+    _stage_i12_phase_for_python_gallery(phase_u8, pd_dir, r2_after)
     return {
         "store": "dls_i12_451kpa.ome.zarr",
         "label": "DLS I12 Virgin PAN Carbon Felt · 451 kPa (1.30 um/px)",
         "clamping_kpa": 451.0,
         "ring_r2": round(r2_after, 4),
+        "porosity_3d": round(float((phase_u8 == 0).mean()), 4),
         "shape_zyx": [128, 192, 192],
         "chunks_zyx": [16, 192, 192],
         "voxel_um": DLS_I12_VOXEL_UM,
@@ -225,7 +309,7 @@ def _clean_and_stage_i12_451kpa(npz_path: Path, data_dir: Path, pd_dir: Path) ->
 
 
 def _stage_nmc_cathode_nanoct(tif_path: Path, data_dir: Path) -> dict:
-    """Stage 2x-pooled `(96, 176, 192)` @ `0.26 um/px` commercial NMC Li-ion cathode X-ray nano-CT."""
+    """Stage 2x-pooled `(96, 176, 192)` @ `0.26 um/px` commercial NMC cathode nano-CT + 3-phase `labels/phase`."""
     full = _read_multipage_tiff(tif_path)
     z0 = (full.shape[0] - 192) // 2
     x0 = (full.shape[2] - 384) // 2
@@ -234,12 +318,15 @@ def _stage_nmc_cathode_nanoct(tif_path: Path, data_dir: Path) -> dict:
     nmc_u8 = _stretch_to_u8(pooled, p_lo=0.5, p_hi=99.7)
     r2_nmc, _ = radial_ring_r2(nmc_u8)
     assert r2_nmc < MAX_ALLOWED_RING_R2, f"nmc_cathode_nanoct failed ring gate: {r2_nmc:.4f}"
+    phase_u8 = segment_nmc_3phase_tv_3d(nmc_u8)
 
     _write_zlib_ome_zarr(
         nmc_u8,
         data_dir / "nmc_cathode_nanoct.ome.zarr",
         voxel_um=0.26,
         chunks=(16, 176, 192),
+        phase_u8=phase_u8,
+        label_names={0: "pore", 1: "active_nmc", 2: "binder"},
         provenance={
             "data_origin": "benchmark_xct",
             "modality": "dual_mode_xray_nano_ct",
@@ -248,6 +335,7 @@ def _stage_nmc_cathode_nanoct(tif_path: Path, data_dir: Path) -> dict:
             "license": "CC-BY-4.0",
             "citation": "Tang et al., Nat. Commun. 16, 11293 (2025)",
             "ring_r2": round(r2_nmc, 4),
+            "segmentation": "3d_tv_chambolle+multi_otsu_3phase",
         },
     )
     (data_dir / "nmc_cathode_nanoct.csv").write_text(
@@ -260,6 +348,7 @@ def _stage_nmc_cathode_nanoct(tif_path: Path, data_dir: Path) -> dict:
         "doi": "10.5281/zenodo.12633623",
         "license": "CC-BY-4.0",
         "ring_r2": round(r2_nmc, 4),
+        "porosity_3d": round(float((phase_u8 == 0).mean()), 4),
         "shape_zyx": list(nmc_u8.shape),
         "chunks_zyx": [16, 176, 192],
         "voxel_um": 0.26,
@@ -267,18 +356,21 @@ def _stage_nmc_cathode_nanoct(tif_path: Path, data_dir: Path) -> dict:
 
 
 def _stage_gdl_carbon_paper(tif_path: Path, data_dir: Path) -> dict:
-    """Stage `(40, 256, 256)` @ `2.25 um/px` Toray carbon-paper fuel-cell / flow GDL micro-CT."""
+    """Stage `(40, 256, 256)` @ `2.25 um/px` Toray carbon-paper GDL micro-CT + 3D Paganin `labels/phase`."""
     full = _read_multipage_tiff(tif_path)
     sub = _destripe_z_quantiles(full[2:42, 272:528, 272:528], q_lo=25.0, q_hi=92.0)
     gdl_u8 = _stretch_to_u8(sub, p_lo=1.0, p_hi=99.6)
     r2_gdl, _ = radial_ring_r2(gdl_u8)
     assert r2_gdl < MAX_ALLOWED_RING_R2, f"gdl_carbon_paper failed ring gate: {r2_gdl:.4f}"
+    phase_u8 = segment_gdl_paganin_3d(gdl_u8)
 
     _write_zlib_ome_zarr(
         gdl_u8,
         data_dir / "gdl_carbon_paper.ome.zarr",
         voxel_um=2.25,
         chunks=(10, 256, 256),
+        phase_u8=phase_u8,
+        label_names={0: "pore", 1: "carbon_fiber"},
         provenance={
             "data_origin": "benchmark_xct",
             "modality": "xray_micro_ct",
@@ -287,6 +379,7 @@ def _stage_gdl_carbon_paper(tif_path: Path, data_dir: Path) -> dict:
             "license": "CC-BY-4.0",
             "citation": "Tang et al., Nat. Commun. 16, 11293 (2025)",
             "ring_r2": round(r2_gdl, 4),
+            "segmentation": "3d_paganin_phase_retrieval_alpha2p2+otsu",
         },
     )
     (data_dir / "gdl_carbon_paper.csv").write_text(
@@ -299,6 +392,7 @@ def _stage_gdl_carbon_paper(tif_path: Path, data_dir: Path) -> dict:
         "doi": "10.5281/zenodo.12633623",
         "license": "CC-BY-4.0",
         "ring_r2": round(r2_gdl, 4),
+        "porosity_3d": round(float((phase_u8 == 0).mean()), 4),
         "shape_zyx": list(gdl_u8.shape),
         "chunks_zyx": [10, 256, 256],
         "voxel_um": 2.25,
@@ -306,24 +400,23 @@ def _stage_gdl_carbon_paper(tif_path: Path, data_dir: Path) -> dict:
 
 
 def _stage_openimpala_ceramic_100(data_dir: Path) -> dict:
-    """Stage canonical OpenImpala 100^3 two-phase benchmark (`SampleData_2Phase_stack_3d_1bit.tif`).
-
-    In `SampleData_2Phase_stack_3d_1bit.tif`, `raw > 0` (`True`, 39.8%) is solid and `raw == 0`
-    (`False`, 60.2%) is open pore space (`create_sample_structure.py`), so solid maps to bright `236`
-    and pore maps to dark `14` (`brightIsSolid = True`).
-    """
+    """Stage canonical OpenImpala 100^3 two-phase benchmark (`SampleData_2Phase_stack_3d_1bit.tif`) + `labels/phase`."""
     raw = tiff.imread(oi.datasets.fetch_path("SampleData_2Phase_stack_3d_1bit.tif"))
     cer_u8 = np.where(raw > 0, np.uint8(236), np.uint8(14))
+    phase_u8 = (raw > 0).astype(np.uint8)
     _write_zlib_ome_zarr(
         cer_u8,
         data_dir / "openimpala_ceramic_100.ome.zarr",
         voxel_um=1.0,
         chunks=(25, 100, 100),
+        phase_u8=phase_u8,
+        label_names={0: "pore", 1: "solid"},
         provenance={
             "data_origin": "benchmark_reference",
             "dataset": "openimpala.datasets.two_phase_stack",
             "source_file": "SampleData_2Phase_stack_3d_1bit.tif",
             "porosity": round(float((raw == 0).mean()), 4),
+            "segmentation": "exact_ground_truth_binary",
         },
     )
     (data_dir / "openimpala_ceramic_100.csv").write_text(
@@ -333,6 +426,7 @@ def _stage_openimpala_ceramic_100(data_dir: Path) -> dict:
     return {
         "store": "openimpala_ceramic_100.ome.zarr",
         "label": "OpenImpala 2-Phase Benchmark (100^3, 1.0 um, 60.2% pore)",
+        "porosity_3d": round(float((phase_u8 == 0).mean()), 4),
         "shape_zyx": list(cer_u8.shape),
         "chunks_zyx": [25, 100, 100],
         "voxel_um": 1.0,
@@ -346,7 +440,7 @@ def curate_existing_and_new_stores(
     cathode_tif: Path | None = None,
     gdl_tif: Path | None = None,
 ) -> None:
-    """Curate verified greyscale XCT stores, remove obsolete/mislabelled binary stores, and write manifest."""
+    """Curate verified greyscale XCT stores + canonical `labels/phase` groups and write manifest."""
     data_dir = repo_root / "docs_site" / "data"
     pd_dir = repo_root / "data" / "porousdiff"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -375,28 +469,33 @@ def curate_existing_and_new_stores(
         i12_meta = _clean_and_stage_i12_451kpa(npz_451, data_dir, pd_dir)
     else:
         existing_451 = read_ome_zarr(data_dir / "dls_i12_451kpa.ome.zarr")
-        crop_u8 = _stretch_to_u8(_destripe_z_quantiles(np.asarray(existing_451.data, dtype=np.float32)))
+        crop_u8 = np.asarray(existing_451.data, dtype=np.uint8)
         r2_451, _ = radial_ring_r2(crop_u8)
         assert r2_451 < MAX_ALLOWED_RING_R2, f"dls_i12_451kpa failed ring gate: {r2_451:.4f}"
+        phase_i12 = segment_i12_paganin_3d(crop_u8)
         _write_zlib_ome_zarr(
             crop_u8,
             data_dir / "dls_i12_451kpa.ome.zarr",
             voxel_um=DLS_I12_VOXEL_UM,
             chunks=(16, 192, 192),
+            phase_u8=phase_i12,
+            label_names={0: "pore", 1: "carbon_fiber"},
             provenance={
                 "data_origin": "benchmark_xct",
                 "beamline": "DLS_I12",
                 "sample": "virgin_pan_carbon_felt",
                 "clamping_kpa": 451.0,
                 "ring_r2": round(r2_451, 4),
+                "segmentation": "3d_paganin_phase_retrieval_alpha16+morphological_open_close",
             },
         )
-        _stage_i12_phase_for_python_gallery(crop_u8, pd_dir, r2_451)
+        _stage_i12_phase_for_python_gallery(phase_i12, pd_dir, r2_451)
         i12_meta = {
             "store": "dls_i12_451kpa.ome.zarr",
             "label": "DLS I12 Virgin PAN Carbon Felt · 451 kPa (1.30 um/px)",
             "clamping_kpa": 451.0,
             "ring_r2": round(r2_451, 4),
+            "porosity_3d": round(float((phase_i12 == 0).mean()), 4),
             "shape_zyx": list(crop_u8.shape),
             "chunks_zyx": [16, 192, 192],
             "voxel_um": DLS_I12_VOXEL_UM,
@@ -406,12 +505,32 @@ def curate_existing_and_new_stores(
         nmc_meta = _stage_nmc_cathode_nanoct(cathode_tif, data_dir)
     else:
         nmc_vol = read_ome_zarr(data_dir / "nmc_cathode_nanoct.ome.zarr")
-        r2_nmc, _ = radial_ring_r2(np.asarray(nmc_vol.data))
+        nmc_u8 = np.asarray(nmc_vol.data, dtype=np.uint8)
+        r2_nmc, _ = radial_ring_r2(nmc_u8)
+        phase_nmc = segment_nmc_3phase_tv_3d(nmc_u8)
+        _write_zlib_ome_zarr(
+            nmc_u8,
+            data_dir / "nmc_cathode_nanoct.ome.zarr",
+            voxel_um=0.26,
+            chunks=(16, 176, 192),
+            phase_u8=phase_nmc,
+            label_names={0: "pore", 1: "active_nmc", 2: "binder"},
+            provenance={
+                "data_origin": "benchmark_xct",
+                "modality": "dual_mode_xray_nano_ct",
+                "sample": "commercial_nmc_li_ion_cathode",
+                "doi": "10.5281/zenodo.12633623",
+                "license": "CC-BY-4.0",
+                "ring_r2": round(r2_nmc, 4),
+                "segmentation": "3d_tv_chambolle+multi_otsu_3phase",
+            },
+        )
         nmc_meta = {
             "store": "nmc_cathode_nanoct.ome.zarr",
             "label": "Commercial NMC Li-Ion Cathode X-Ray Nano-CT (0.26 um/px, Zenodo 12633623)",
             "ring_r2": round(r2_nmc, 4),
-            "shape_zyx": list(nmc_vol.shape),
+            "porosity_3d": round(float((phase_nmc == 0).mean()), 4),
+            "shape_zyx": list(nmc_u8.shape),
             "chunks_zyx": [16, 176, 192],
             "voxel_um": 0.26,
         }
@@ -420,22 +539,60 @@ def curate_existing_and_new_stores(
         gdl_meta = _stage_gdl_carbon_paper(gdl_tif, data_dir)
     else:
         gdl_vol = read_ome_zarr(data_dir / "gdl_carbon_paper.ome.zarr")
-        r2_gdl, _ = radial_ring_r2(np.asarray(gdl_vol.data))
+        gdl_u8 = np.asarray(gdl_vol.data, dtype=np.uint8)
+        r2_gdl, _ = radial_ring_r2(gdl_u8)
+        phase_gdl = segment_gdl_paganin_3d(gdl_u8)
+        _write_zlib_ome_zarr(
+            gdl_u8,
+            data_dir / "gdl_carbon_paper.ome.zarr",
+            voxel_um=2.25,
+            chunks=(10, 256, 256),
+            phase_u8=phase_gdl,
+            label_names={0: "pore", 1: "carbon_fiber"},
+            provenance={
+                "data_origin": "benchmark_xct",
+                "modality": "xray_micro_ct",
+                "sample": "carbon_paper_gas_diffusion_layer",
+                "doi": "10.5281/zenodo.12633623",
+                "license": "CC-BY-4.0",
+                "ring_r2": round(r2_gdl, 4),
+                "segmentation": "3d_paganin_phase_retrieval_alpha2p2+otsu",
+            },
+        )
         gdl_meta = {
             "store": "gdl_carbon_paper.ome.zarr",
             "label": "Carbon-Paper Gas Diffusion Layer Micro-CT (2.25 um/px, Zenodo 12633623)",
             "ring_r2": round(r2_gdl, 4),
-            "shape_zyx": list(gdl_vol.shape),
+            "porosity_3d": round(float((phase_gdl == 0).mean()), 4),
+            "shape_zyx": list(gdl_u8.shape),
             "chunks_zyx": [10, 256, 256],
             "voxel_um": 2.25,
         }
 
     zn_vol = read_ome_zarr(data_dir / "dls_i13_zn13x_capillary.ome.zarr")
-    r2_zn, _ = radial_ring_r2(np.asarray(zn_vol.data))
+    zn_u8 = np.asarray(zn_vol.data, dtype=np.uint8)
+    r2_zn, _ = radial_ring_r2(zn_u8)
     assert r2_zn < MAX_ALLOWED_RING_R2, f"dls_i13_zn13x failed ring gate: {r2_zn:.4f}"
+    phase_zn = segment_i13_tv_otsu_3d(zn_u8)
+    _write_zlib_ome_zarr(
+        zn_u8,
+        data_dir / "dls_i13_zn13x_capillary.ome.zarr",
+        voxel_um=3.25,
+        chunks=(8, 400, 400),
+        phase_u8=phase_zn,
+        label_names={0: "pore", 1: "solid_crystal_and_capillary"},
+        provenance={
+            "data_origin": "benchmark_xct",
+            "beamline": "DLS_I13-2",
+            "doi": "10.5281/zenodo.14245751",
+            "license": "CC-BY-4.0",
+            "ring_r2": round(r2_zn, 4),
+            "segmentation": "3d_tv_chambolle+otsu",
+        },
+    )
 
     manifest = {
-        "version": "0.6.3",
+        "version": "0.6.5",
         "ring_gate_max_r2": MAX_ALLOWED_RING_R2,
         "curated_xct_stores": [
             i12_meta,
@@ -447,7 +604,8 @@ def curate_existing_and_new_stores(
                 "doi": "10.5281/zenodo.14245751",
                 "license": "CC-BY-4.0",
                 "ring_r2": round(r2_zn, 4),
-                "shape_zyx": list(zn_vol.shape),
+                "porosity_3d": round(float((phase_zn == 0).mean()), 4),
+                "shape_zyx": list(zn_u8.shape),
                 "chunks_zyx": [8, 400, 400],
                 "voxel_um": 3.25,
             },
@@ -476,6 +634,6 @@ if __name__ == "__main__":
     kb_pages = sum(p.stat().st_size for p in data_d.rglob("*") if p.is_file()) / 1024.0
     kb_pd = sum(p.stat().st_size for p in pd_d.rglob("*") if p.is_file()) / 1024.0
     print(
-        f"Verified XCT stores staged (ring_r2 < {MAX_ALLOWED_RING_R2}): "
+        f"Verified XCT stores + labels/phase staged (ring_r2 < {MAX_ALLOWED_RING_R2}): "
         f"docs_site/data = {kb_pages/1024:.2f} MB, data/porousdiff = {kb_pd/1024:.2f} MB"
     )

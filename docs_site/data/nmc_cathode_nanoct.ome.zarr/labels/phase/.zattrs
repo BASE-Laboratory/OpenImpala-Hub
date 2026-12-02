@@ -1,0 +1,166 @@
+{
+    "basecoat_axes_by_level": {
+        "0": [
+            {
+                "kind": "space",
+                "name": "z",
+                "offset": 0.0,
+                "scale": 0.26,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "y",
+                "offset": 0.0,
+                "scale": 0.26,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "x",
+                "offset": 0.0,
+                "scale": 0.26,
+                "unit": "um"
+            }
+        ],
+        "1": [
+            {
+                "kind": "space",
+                "name": "z",
+                "offset": 0.13,
+                "scale": 0.52,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "y",
+                "offset": 0.13,
+                "scale": 0.52,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "x",
+                "offset": 0.13,
+                "scale": 0.52,
+                "unit": "um"
+            }
+        ]
+    },
+    "basecoat_centering": "cell",
+    "basecoat_provenance": {
+        "basecoat_version": "0.3.0",
+        "git_sha": "770688c462e1",
+        "segmentation": "3d_tv_chambolle+multi_otsu_3phase",
+        "written_at_utc": "2026-12-02T21:21:00.545782+00:00"
+    },
+    "image-label": {
+        "colors": [
+            {
+                "label-value": 0,
+                "rgba": [
+                    0,
+                    0,
+                    0,
+                    0
+                ]
+            },
+            {
+                "label-value": 1,
+                "rgba": [
+                    230,
+                    159,
+                    0,
+                    255
+                ]
+            },
+            {
+                "label-value": 2,
+                "rgba": [
+                    86,
+                    180,
+                    233,
+                    255
+                ]
+            }
+        ],
+        "properties": [
+            {
+                "label-value": 0,
+                "name": "pore"
+            },
+            {
+                "label-value": 1,
+                "name": "active_nmc"
+            },
+            {
+                "label-value": 2,
+                "name": "binder"
+            }
+        ],
+        "source": {
+            "image": "../../"
+        },
+        "version": "0.4"
+    },
+    "multiscales": [
+        {
+            "axes": [
+                {
+                    "name": "z",
+                    "type": "space",
+                    "unit": "micrometer"
+                },
+                {
+                    "name": "y",
+                    "type": "space",
+                    "unit": "micrometer"
+                },
+                {
+                    "name": "x",
+                    "type": "space",
+                    "unit": "micrometer"
+                }
+            ],
+            "datasets": [
+                {
+                    "coordinateTransformations": [
+                        {
+                            "scale": [
+                                0.26,
+                                0.26,
+                                0.26
+                            ],
+                            "type": "scale"
+                        }
+                    ],
+                    "path": "0"
+                },
+                {
+                    "coordinateTransformations": [
+                        {
+                            "scale": [
+                                0.52,
+                                0.52,
+                                0.52
+                            ],
+                            "type": "scale"
+                        },
+                        {
+                            "translation": [
+                                0.13,
+                                0.13,
+                                0.13
+                            ],
+                            "type": "translation"
+                        }
+                    ],
+                    "path": "1"
+                }
+            ],
+            "name": "phase",
+            "type": "block_mode",
+            "version": "0.4"
+        }
+    ]
+}

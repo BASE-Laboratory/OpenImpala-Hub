@@ -1,0 +1,22 @@
+{
+  "chunks": [
+    8,
+    88,
+    96
+  ],
+  "compressor": {
+    "id": "zlib",
+    "level": 6
+  },
+  "dimension_separator": "/",
+  "dtype": "|u1",
+  "fill_value": 0,
+  "filters": null,
+  "order": "C",
+  "shape": [
+    48,
+    88,
+    96
+  ],
+  "zarr_format": 2
+}

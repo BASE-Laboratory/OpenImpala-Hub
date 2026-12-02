@@ -53,11 +53,11 @@
         "beamline": "DLS_I12",
         "clamping_kpa": 451.0,
         "data_origin": "benchmark_xct",
-        "dering_filter": "z_quantile_destripe+basecoat.remove_rings_polar_conservative",
-        "git_sha": "b01f9ac39484",
-        "ring_r2": 0.0511,
+        "git_sha": "770688c462e1",
+        "ring_r2": 0.0296,
         "sample": "virgin_pan_carbon_felt",
-        "written_at_utc": "2026-12-02T15:59:41.642323+00:00"
+        "segmentation": "3d_paganin_phase_retrieval_alpha16+morphological_open_close",
+        "written_at_utc": "2026-12-02T21:20:56.085334+00:00"
     },
     "multiscales": [
         {

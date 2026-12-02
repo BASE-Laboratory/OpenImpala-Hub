@@ -9,7 +9,7 @@
  * - Matérn-5/2 GP planner with round ticks, `Ω·cm²` units, and observed session runs.
  */
 
-import { fitMatern52GaussianProcess } from "./electrochem.js";
+import { fitMatern52GaussianProcess } from "./electrochem.js?v=0.6.5";
 
 export function cmapRGB(t, name = "magma") {
   const x = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
@@ -238,6 +238,14 @@ export function renderSimulatedSlice2D(canvas, run, {
   const cmapName = isStressMode ? "inferno" : (layerMode === "flux" ? "magma" : "viridis");
   const aaWidth = Math.max(0.13, (pw / Math.max(1, dw)) * 1.20);
   const useSubvoxelSdf = Boolean(smoothPores && sdf2d);
+  const useSmoothMask = Boolean(smoothPores && !sdf2d);
+  let hasBinderSlice = false;
+  for (let i = 0; i < phase2d.length; i++) {
+    if (phase2d[i] === 2) { hasBinderSlice = true; break; }
+  }
+  const padTot = useSmoothMask ? buildSmoothedPaddedField(phase2d, pw, ph, (p) => p > 0, true) : null;
+  const padBnd = (useSmoothMask && hasBinderSlice) ? buildSmoothedPaddedField(phase2d, pw, ph, (p) => p === 2, true) : null;
+  const maskAaW = Math.max(0.16, (pw / Math.max(1, dw)) * 1.25);
 
   for (let py = 0; py < dh; py++) {
     const gy = ((py + 0.5) / dh) * ph - 0.5;
@@ -324,6 +332,33 @@ export function renderSimulatedSlice2D(canvas, run, {
             cb = Math.round(cb * (1 - actAlpha) + sb * actAlpha);
           }
         }
+      } else if (useSmoothMask && padTot) {
+        const covTot = samplePaddedBilinear(padTot, gx, gy);
+        const solAlpha = Math.max(0.0, Math.min(1.0, 0.5 + (covTot - 0.5) / maskAaW));
+        if (solAlpha > 0.004) {
+          let sr, sg, sb;
+          if (isStressMode) {
+            const sNorm = Math.min(1.0, Math.max(0.08, Math.pow(interpScalar / vmax, 0.85)));
+            [sr, sg, sb] = cmapRGB(sNorm, "inferno");
+          } else if (raw2d && layerMode !== "phase") {
+            const rawVal = raw2d[i00] * w00 + raw2d[i01] * w01 + raw2d[i10] * w10 + raw2d[i11] * w11;
+            const lum = Math.max(48, Math.min(246, Math.round(52 + 0.78 * rawVal)));
+            const bndFrac = padBnd ? Math.max(0.0, Math.min(1.0, 0.5 + (samplePaddedBilinear(padBnd, gx, gy) - 0.5) / maskAaW)) : 0.0;
+            const ar = lum, ag = Math.min(252, lum + 3), ab = Math.min(255, lum + 7);
+            const br = Math.round(0.55 * lum + 24), bg = Math.round(0.55 * lum + 95), bb = Math.round(0.55 * lum + 128);
+            sr = Math.round(ar * (1 - bndFrac) + br * bndFrac);
+            sg = Math.round(ag * (1 - bndFrac) + bg * bndFrac);
+            sb = Math.round(ab * (1 - bndFrac) + bb * bndFrac);
+          } else {
+            const bndFrac = padBnd ? Math.max(0.0, Math.min(1.0, 0.5 + (samplePaddedBilinear(padBnd, gx, gy) - 0.5) / maskAaW)) : 0.0;
+            sr = Math.round(192 * (1 - bndFrac) + 52 * bndFrac);
+            sg = Math.round(200 * (1 - bndFrac) + 176 * bndFrac);
+            sb = Math.round(212 * (1 - bndFrac) + 232 * bndFrac);
+          }
+          cr = Math.round(cr * (1 - solAlpha) + sr * solAlpha);
+          cg = Math.round(cg * (1 - solAlpha) + sg * solAlpha);
+          cb = Math.round(cb * (1 - solAlpha) + sb * solAlpha);
+        }
       } else {
         if (isStressMode && pNear > 0) {
           [cr, cg, cb] = cmapRGB(Math.pow(field2d[iNear] / vmax, 0.85), "inferno");
@@ -336,18 +371,6 @@ export function renderSimulatedSlice2D(canvas, run, {
             cr = Math.round(0.55 * lum + 24);
             cg = Math.round(0.55 * lum + 95);
             cb = Math.round(0.55 * lum + 128);
-          }
-          // Crisp 1-px screen-space phase contour matching Raw X-ray scan live contour!
-          const gxL = Math.max(0, Math.min(pw - 1, Math.round(((px - 0.5) / dw) * pw - 0.5)));
-          const gxR = Math.max(0, Math.min(pw - 1, Math.round(((px + 1.5) / dw) * pw - 0.5)));
-          const gyU = Math.max(0, Math.min(ph - 1, Math.round(((py - 0.5) / dh) * ph - 0.5)));
-          const gyD = Math.max(0, Math.min(ph - 1, Math.round(((py + 1.5) / dh) * ph - 0.5)));
-          const pL = phase2d[rNear * pw + gxL], pR = phase2d[rNear * pw + gxR];
-          const pU = phase2d[gyU * pw + cNear], pD = phase2d[gyD * pw + cNear];
-          if (pL === 0 || pR === 0 || pU === 0 || pD === 0) {
-            cr = 34; cg = 211; cb = 238;
-          } else if (pNear === 1 && (pL === 2 || pR === 2 || pU === 2 || pD === 2)) {
-            cr = 251; cg = 191; cb = 36;
           }
         } else if (pNear === 1) {
           cr = 192; cg = 200; cb = 212;
@@ -364,6 +387,13 @@ export function renderSimulatedSlice2D(canvas, run, {
   }
   oc.putImageData(img, 0, 0);
   c.drawImage(off, dx, dy);
+
+  if (raw2d && layerMode !== "phase" && !isStressMode) {
+    drawMarchingSquaresContour(c, phase2d, pw, ph, dx, dy, dw, dh, (p) => p > 0, "#22D3EE", 1.55, smoothPores);
+    if (hasBinderSlice) {
+      drawMarchingSquaresContour(c, phase2d, pw, ph, dx, dy, dw, dh, (p) => p === 1, "#FBBF24", 1.25, smoothPores);
+    }
+  }
 
   c.strokeStyle = "rgba(148, 163, 184, 0.32)";
   c.lineWidth = 1;
@@ -452,6 +482,134 @@ export function renderSimulatedSlice2D(canvas, run, {
   };
 }
 
+function buildSmoothedPaddedField(phase2d, pw, ph, predFn, smooth = true) {
+  const gw = pw + 2;
+  const gh = ph + 2;
+  const raw = new Float32Array(gh * gw);
+  for (let gr = 0; gr < gh; gr++) {
+    const r = Math.max(0, Math.min(ph - 1, gr - 1));
+    const rowOff = r * pw;
+    const dstOff = gr * gw;
+    for (let gc = 0; gc < gw; gc++) {
+      const col = Math.max(0, Math.min(pw - 1, gc - 1));
+      raw[dstOff + gc] = predFn(phase2d[rowOff + col]) ? 1.0 : 0.0;
+    }
+  }
+  if (!smooth) return { grid: raw, gw, gh };
+
+  const tmp = new Float32Array(gh * gw);
+  const out = new Float32Array(gh * gw);
+  for (let gr = 0; gr < gh; gr++) {
+    const rOff = gr * gw;
+    for (let gc = 0; gc < gw; gc++) {
+      const cm = Math.max(0, gc - 1);
+      const cp = Math.min(gw - 1, gc + 1);
+      tmp[rOff + gc] = 0.25 * (raw[rOff + cm] + 2.0 * raw[rOff + gc] + raw[rOff + cp]);
+    }
+  }
+  for (let gr = 0; gr < gh; gr++) {
+    const rm = Math.max(0, gr - 1) * gw;
+    const rc = gr * gw;
+    const rp = Math.min(gh - 1, gr + 1) * gw;
+    for (let gc = 0; gc < gw; gc++) {
+      const binom = 0.25 * (tmp[rm + gc] + 2.0 * tmp[rc + gc] + tmp[rp + gc]);
+      out[rc + gc] = 0.45 * raw[rc + gc] + 0.55 * binom;
+    }
+  }
+  return { grid: out, gw, gh };
+}
+
+function samplePaddedBilinear(pad, gx, gy) {
+  const { grid, gw, gh } = pad;
+  const pgx = Math.max(0.0, Math.min(gw - 1.001, gx + 1.0));
+  const pgy = Math.max(0.0, Math.min(gh - 1.001, gy + 1.0));
+  const c0 = Math.floor(pgx);
+  const r0 = Math.floor(pgy);
+  const fx = pgx - c0;
+  const fy = pgy - r0;
+  const i00 = r0 * gw + c0;
+  const i10 = i00 + gw;
+  return (
+    grid[i00] * (1 - fy) * (1 - fx) +
+    grid[i00 + 1] * (1 - fy) * fx +
+    grid[i10] * fy * (1 - fx) +
+    grid[i10 + 1] * fy * fx
+  );
+}
+
+/**
+ * Sub-pixel Marching Squares vector contour renderer at `iso = 0.5`.
+ * Eliminates `90°` integer staircase jaggies when `192×192` or `96×96` tomogram slices
+ * are rendered onto retina-DPI viewports, and clips cleanly at image crop boundaries.
+ */
+function drawMarchingSquaresContour(c, phase2d, pw, ph, dx, dy, dw, dh, predFn, color, lineWidth = 1.75, smooth = true) {
+  const { grid, gw, gh } = buildSmoothedPaddedField(phase2d, pw, ph, predFn, smooth);
+  const sx = dw / pw;
+  const sy = dh / ph;
+  const iso = 0.5;
+  const lerp = (a, b) => (Math.abs(b - a) < 1e-6 ? 0.5 : (iso - a) / (b - a));
+
+  c.save();
+  c.beginPath();
+  c.rect(dx, dy, dw, dh);
+  c.clip();
+
+  c.beginPath();
+  for (let gr = 0; gr < gh - 1; gr++) {
+    const r0 = gr * gw;
+    const r1 = r0 + gw;
+    const y0 = dy + (gr - 0.5) * sy;
+    const y1 = y0 + sy;
+    for (let gc = 0; gc < gw - 1; gc++) {
+      const v0 = grid[r0 + gc];
+      const v1 = grid[r0 + gc + 1];
+      const v2 = grid[r1 + gc + 1];
+      const v3 = grid[r1 + gc];
+      const mask = (v0 >= iso ? 1 : 0) | (v1 >= iso ? 2 : 0) | (v2 >= iso ? 4 : 0) | (v3 >= iso ? 8 : 0);
+      if (mask === 0 || mask === 15) continue;
+
+      const x0 = dx + (gc - 0.5) * sx;
+      const x1 = x0 + sx;
+      const ePt = (edgeId) => {
+        if (edgeId === 0) return [x0 + lerp(v0, v1) * sx, y0];
+        if (edgeId === 1) return [x1, y0 + lerp(v1, v2) * sy];
+        if (edgeId === 2) return [x0 + lerp(v3, v2) * sx, y1];
+        return [x0, y0 + lerp(v0, v3) * sy];
+      };
+      const addSeg = (ea, eb) => {
+        const [ax, ay] = ePt(ea);
+        const [bx, by] = ePt(eb);
+        c.moveTo(ax, ay);
+        c.lineTo(bx, by);
+      };
+
+      switch (mask) {
+        case 1: case 14: addSeg(0, 3); break;
+        case 2: case 13: addSeg(0, 1); break;
+        case 3: case 12: addSeg(3, 1); break;
+        case 4: case 11: addSeg(1, 2); break;
+        case 6: case 9:  addSeg(0, 2); break;
+        case 7: case 8:  addSeg(2, 3); break;
+        case 5:
+          if (0.25 * (v0 + v1 + v2 + v3) >= iso) { addSeg(0, 1); addSeg(2, 3); }
+          else { addSeg(0, 3); addSeg(1, 2); }
+          break;
+        case 10:
+          if (0.25 * (v0 + v1 + v2 + v3) >= iso) { addSeg(0, 3); addSeg(1, 2); }
+          else { addSeg(0, 1); addSeg(2, 3); }
+          break;
+        default: break;
+      }
+    }
+  }
+  c.strokeStyle = color;
+  c.lineWidth = lineWidth;
+  c.lineJoin = "round";
+  c.lineCap = "round";
+  c.stroke();
+  c.restore();
+}
+
 export function renderRawXctSlice2D(canvas, sliceU8, nx, ny, voxUm, {
   cmap = "grayscale",
   roiCx = null,
@@ -480,6 +638,7 @@ export function renderRawXctSlice2D(canvas, sliceU8, nx, ny, voxUm, {
   const oc = off.getContext("2d");
   const img = oc.createImageData(nx, ny);
   const p2d = (showSegOverlay && segPreview?.phase2d?.length === sliceU8.length) ? segPreview.phase2d : null;
+  let hasBinder = false;
 
   for (let y = 0; y < ny; y++) {
     const row = y * nx;
@@ -488,32 +647,15 @@ export function renderRawXctSlice2D(canvas, sliceU8, nx, ny, voxUm, {
       let [r, g, b] = cmapRGB(sliceU8[i] / 255, cmap);
       if (p2d) {
         const ph = p2d[i];
-        if (ph > 0) {
-          const edgePore = (
-            (x > 0 && p2d[i - 1] === 0) ||
-            (x + 1 < nx && p2d[i + 1] === 0) ||
-            (y > 0 && p2d[i - nx] === 0) ||
-            (y + 1 < ny && p2d[i + nx] === 0)
-          );
-          const edgeAct = ph === 1 && (
-            (x > 0 && p2d[i - 1] === 2) ||
-            (x + 1 < nx && p2d[i + 1] === 2) ||
-            (y > 0 && p2d[i - nx] === 2) ||
-            (y + 1 < ny && p2d[i + nx] === 2)
-          );
-          if (edgePore) {
-            r = 34; g = 211; b = 238;   // crisp cyan solid/binder-to-pore contour
-          } else if (edgeAct) {
-            r = 251; g = 191; b = 36;   // crisp amber active-to-binder contour
-          } else if (ph === 2) {
-            r = Math.round(r * 0.80 + 56 * 0.20);
-            g = Math.round(g * 0.80 + 189 * 0.20);
-            b = Math.round(b * 0.80 + 248 * 0.20);
-          } else {
-            r = Math.round(r * 0.84 + 34 * 0.16);
-            g = Math.round(g * 0.84 + 211 * 0.16);
-            b = Math.round(b * 0.84 + 238 * 0.16);
-          }
+        if (ph === 2) {
+          hasBinder = true;
+          r = Math.round(r * 0.84 + 56 * 0.16);
+          g = Math.round(g * 0.84 + 189 * 0.16);
+          b = Math.round(b * 0.84 + 248 * 0.16);
+        } else if (ph === 1) {
+          r = Math.round(r * 0.88 + 34 * 0.12);
+          g = Math.round(g * 0.88 + 211 * 0.12);
+          b = Math.round(b * 0.88 + 238 * 0.12);
         }
       }
       const o = i * 4;
@@ -524,26 +666,46 @@ export function renderRawXctSlice2D(canvas, sliceU8, nx, ny, voxUm, {
   c.imageSmoothingEnabled = true;
   c.drawImage(off, dx, dy, dw, dh);
 
+  if (p2d) {
+    drawMarchingSquaresContour(c, p2d, nx, ny, dx, dy, dw, dh, (p) => p > 0, "#22D3EE", 1.75, true);
+    if (hasBinder) {
+      drawMarchingSquaresContour(c, p2d, nx, ny, dx, dy, dw, dh, (p) => p === 1, "#FBBF24", 1.30, true);
+    }
+  }
+
+  c.strokeStyle = "rgba(148, 163, 184, 0.34)";
+  c.lineWidth = 1;
+  c.strokeRect(dx, dy, dw, dh);
+
   const sx = dw / nx, sy = dh / ny;
   if (roiWin) {
     const { x0, y0, wx, wy, wz, poolStride } = roiWin;
-    c.strokeStyle = "#38BDF8";
-    c.lineWidth = 2.0;
-    c.setLineDash(poolStride > 1 ? [6, 4] : []);
-    c.strokeRect(dx + x0 * sx, dy + y0 * sy, wx * sx, wy * sy);
-    c.setLineDash([]);
+    const isFullFrameXY = x0 === 0 && y0 === 0 && wx >= nx && wy >= ny;
+    if (!isFullFrameXY) {
+      c.save();
+      c.strokeStyle = "#38BDF8";
+      c.lineWidth = 2.0;
+      c.setLineDash(poolStride > 1 ? [6, 4] : []);
+      c.strokeRect(dx + x0 * sx, dy + y0 * sy, wx * sx, wy * sy);
+      c.restore();
+    }
     const boxUmX = Math.round(wx * voxUm);
-    const lbl = poolStride > 1
-      ? `Solve region ${wx}×${wy}×${wz} (${poolStride}× -> ${Math.floor(wx / poolStride)}×${Math.floor(wy / poolStride)}×${Math.floor(wz / poolStride)}, ${boxUmX} µm)`
-      : `ROI ${wx}×${wy}×${wz} px (${boxUmX} µm)`;
+    const lbl = isFullFrameXY
+      ? `Full scan ${wx}×${wy}×${wz} (${poolStride}× -> ${Math.floor(wx / poolStride)}×${Math.floor(wy / poolStride)}×${Math.floor(wz / poolStride)}, ${boxUmX} µm)`
+      : (poolStride > 1
+        ? `Solve region ${wx}×${wy}×${wz} (${poolStride}× -> ${Math.floor(wx / poolStride)}×${Math.floor(wy / poolStride)}×${Math.floor(wz / poolStride)}, ${boxUmX} µm)`
+        : `ROI ${wx}×${wy}×${wz} px (${boxUmX} µm)`);
     c.font = "600 10px IBM Plex Mono, monospace";
-    const lw = Math.min(dw - 8, c.measureText(lbl).width + 10);
-    const pillY = y0 * sy > 22 ? (dy + y0 * sy - 18) : (dy + y0 * sy + 4);
-    const pillX = Math.min(dx + dw - lw - 4, Math.max(dx + 4, dx + x0 * sx));
-    c.fillStyle = "rgba(8, 15, 28, 0.86)";
-    c.fillRect(pillX, pillY, lw, 16);
-    c.fillStyle = "#38BDF8";
-    c.fillText(lbl, pillX + 5, pillY + 11.5);
+    const lw = Math.min(dw - 12, c.measureText(lbl).width + 12);
+    const pillY = y0 * sy > 22 ? (dy + y0 * sy - 19) : (dy + y0 * sy + 6);
+    const pillX = Math.min(dx + dw - lw - 6, Math.max(dx + 6, dx + x0 * sx));
+    c.fillStyle = "rgba(6, 10, 18, 0.86)";
+    c.fillRect(pillX, pillY, lw, 17);
+    c.strokeStyle = isFullFrameXY ? "rgba(148, 163, 184, 0.45)" : "rgba(56, 189, 248, 0.65)";
+    c.lineWidth = 1;
+    c.strokeRect(pillX, pillY, lw, 17);
+    c.fillStyle = isFullFrameXY ? "#E2E8F0" : "#38BDF8";
+    c.fillText(lbl, pillX + 6, pillY + 12);
   } else if (roiCx !== null && roiCy !== null) {
     const bw = Math.min(nx, roiSide), bh = Math.min(ny, roiSide);
     const x0 = Math.max(0, Math.min(nx - bw, roiCx - bw * 0.5));

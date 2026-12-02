@@ -50,15 +50,15 @@
     "basecoat_centering": "cell",
     "basecoat_provenance": {
         "basecoat_version": "0.3.0",
-        "citation": "Tang et al., Nat. Commun. 16, 11293 (2025)",
         "data_origin": "benchmark_xct",
         "doi": "10.5281/zenodo.12633623",
-        "git_sha": "b01f9ac39484",
+        "git_sha": "770688c462e1",
         "license": "CC-BY-4.0",
         "modality": "dual_mode_xray_nano_ct",
         "ring_r2": 0.0154,
         "sample": "commercial_nmc_li_ion_cathode",
-        "written_at_utc": "2026-12-02T15:59:44.970969+00:00"
+        "segmentation": "3d_tv_chambolle+multi_otsu_3phase",
+        "written_at_utc": "2026-12-02T21:21:00.480806+00:00"
     },
     "multiscales": [
         {

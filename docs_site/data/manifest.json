@@ -1,12 +1,13 @@
 {
-  "version": "0.6.4",
+  "version": "0.6.5",
   "ring_gate_max_r2": 0.08,
   "curated_xct_stores": [
     {
       "store": "dls_i12_451kpa.ome.zarr",
       "label": "DLS I12 Virgin PAN Carbon Felt \u00b7 451 kPa (1.30 um/px)",
       "clamping_kpa": 451.0,
-      "ring_r2": 0.0511,
+      "ring_r2": 0.0296,
+      "porosity_3d": 0.6976,
       "shape_zyx": [
         128,
         192,
@@ -22,9 +23,8 @@
     {
       "store": "nmc_cathode_nanoct.ome.zarr",
       "label": "Commercial NMC Li-Ion Cathode X-Ray Nano-CT (0.26 um/px, Zenodo 12633623)",
-      "doi": "10.5281/zenodo.12633623",
-      "license": "CC-BY-4.0",
       "ring_r2": 0.0154,
+      "porosity_3d": 0.3153,
       "shape_zyx": [
         96,
         176,
@@ -40,9 +40,8 @@
     {
       "store": "gdl_carbon_paper.ome.zarr",
       "label": "Carbon-Paper Gas Diffusion Layer Micro-CT (2.25 um/px, Zenodo 12633623)",
-      "doi": "10.5281/zenodo.12633623",
-      "license": "CC-BY-4.0",
       "ring_r2": 0.0229,
+      "porosity_3d": 0.7556,
       "shape_zyx": [
         40,
         256,
@@ -61,6 +60,7 @@
       "doi": "10.5281/zenodo.14245751",
       "license": "CC-BY-4.0",
       "ring_r2": 0.0079,
+      "porosity_3d": 0.7652,
       "shape_zyx": [
         48,
         400,
@@ -76,6 +76,7 @@
     {
       "store": "openimpala_ceramic_100.ome.zarr",
       "label": "OpenImpala 2-Phase Benchmark (100^3, 1.0 um, 60.2% pore)",
+      "porosity_3d": 0.6017,
       "shape_zyx": [
         100,
         100,
