@@ -246,6 +246,40 @@ def run_transport_pipeline(
                 else:
                     tres = None
 
+            et_tau: float | None = None
+            et_open_vf: float | None = None
+            et_dead_vf: float | None = None
+            if s_spec.compute_electrode_tortuosity and hasattr(oi, "electrode_tortuosity"):
+                et_solver_arg = "pure" if use_pure else "auto"
+                try:
+                    if s_spec.phase_diffusivities is not None:
+                        et_res = oi.electrode_tortuosity(
+                            data_arg,
+                            phase_diffusivities=s_spec.phase_diffusivities,
+                            direction=d,
+                            inlet=s_spec.electrode_inlet,
+                            solver=et_solver_arg,
+                            return_field=False,
+                            **vox_kw,
+                        )
+                    else:
+                        et_res = oi.electrode_tortuosity(
+                            data_arg,
+                            phase=s_spec.conducting_phase,
+                            direction=d,
+                            inlet=s_spec.electrode_inlet,
+                            solver=et_solver_arg,
+                            return_field=False,
+                            **vox_kw,
+                        )
+                except oi.PercolationError:
+                    et_open_vf = 0.0
+                    et_dead_vf = 0.0
+                else:
+                    et_tau = _safe_float(round(float(et_res.tortuosity), 6))
+                    et_open_vf = round(float(et_res.open_volume_fraction), 6)
+                    et_dead_vf = round(float(et_res.dead_end_volume_fraction), 6)
+
             if tres is not None:
                 if want_field and tres.solution_field is not None:
                     potential_field = np.asarray(tres.solution_field, dtype=np.float32)
@@ -275,6 +309,9 @@ def run_transport_pipeline(
                     solver_converged=bool(tres.solver_converged),
                     iterations=int(tres.iterations),
                     residual_norm=float(tres.residual_norm),
+                    electrode_tortuosity=et_tau,
+                    open_volume_fraction=et_open_vf,
+                    dead_end_volume_fraction=et_dead_vf,
                 )
             else:
                 directional[d] = AxisTransportSummary(
@@ -288,6 +325,9 @@ def run_transport_pipeline(
                     solver_converged=True,
                     iterations=0,
                     residual_norm=0.0,
+                    electrode_tortuosity=et_tau,
+                    open_volume_fraction=et_open_vf,
+                    dead_end_volume_fraction=et_dead_vf,
                 )
 
         # Solid electronic wiring along Z (for coupled R_cell(sigma) digital-twin trade-off)
