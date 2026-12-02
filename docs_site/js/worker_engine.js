@@ -8,7 +8,8 @@ import {
   generateCarbonFelt3D,
   generateCalenderedCathode3D,
   generateBicontinuousSpinodal3D,
-  generateValidationPhantom3D
+  generateValidationPhantom3D,
+  buildSmoothSdfFromPhase
 } from "./generators.js";
 import {
   poolPhase2x,
@@ -132,6 +133,16 @@ export function executePipelineSync(job, onProgress = null) {
     rCell = (echem.curves[2]?.etaIonicMv || 80) * 1e-2;
   }
 
+  const isRectilinearPhantom = (
+    job.genKind === "parallel_channels" ||
+    job.genKind === "pinhole_throat" ||
+    job.genKind === "cube"
+  );
+  const sdf = phase.sdf || (!isRectilinearPhantom ? buildSmoothSdfFromPhase(phase, nz, ny, nx) : null);
+  const sdfActive = phase.sdfActive || null;
+  if (phase.sdf) delete phase.sdf;
+  if (phase.sdfActive) delete phase.sdfActive;
+
   const tauXY = 0.5 * (resX.tau + resY.tau);
   const anisotropyRatio = (resZ.tau < 50 && tauXY < 50 && tauXY > 1e-6) ? (resZ.tau / tauXY) : 1.0;
   const solveMs = Math.max(1, Math.round(performance.now() - t0));
@@ -175,6 +186,8 @@ export function executePipelineSync(job, onProgress = null) {
     rCell,
     solveMs,
     phase,
+    sdf,
+    sdfActive,
     phi: resZ.phi,
     flux: resZ.flux,
     zPorosity: resZ.zPorosity,
@@ -196,6 +209,8 @@ if (typeof self !== "undefined" && typeof WorkerGlobalScope !== "undefined" && s
         result.zPorosity.buffer,
         result.zFlux.buffer
       ];
+      if (result.sdf?.buffer) transfer.push(result.sdf.buffer);
+      if (result.sdfActive?.buffer && result.sdfActive.buffer !== result.sdf?.buffer) transfer.push(result.sdfActive.buffer);
       self.postMessage({ reqId, type: "done", result }, transfer);
     } catch (err) {
       self.postMessage({ reqId, type: "error", message: err?.message || String(err) });

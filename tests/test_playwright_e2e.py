@@ -206,7 +206,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.6.0 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
+            assert "Hub 0.6.1 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
 
             # Verify VRFB default boot has zero Li-ion C-rate / GPa / BPX labels
             ana_txt = page.locator("#analytic-table").inner_text()
@@ -284,7 +284,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             eps_i12, tau_i12 = _read_eps_and_tau()
             assert 59.0 <= eps_i12 <= 65.0 and 1.45 <= tau_i12 <= 1.72
 
-            # Verify 3D View & mouse orbit
+            # Verify 3D View, mouse orbit, AND 3440x1440 ultrawide non-stretching layout
             page.locator("#top-nav [data-tab='view3d']").click()
             box3d = page.locator("#canvas-3d").bounding_box()
             assert box3d is not None
@@ -293,6 +293,25 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             page.mouse.move(box3d["x"] + 260, box3d["y"] + 180)
             page.mouse.up()
             assert page.locator("#val-3d-angle").inner_text() != "38°"
+
+            page.set_viewport_size({"width": 3440, "height": 1440})
+            page.wait_for_timeout(120)
+            uw = page.evaluate(
+                """() => {
+                    const st = document.querySelector('main.hub-stage').getBoundingClientRect();
+                    const c3 = document.getElementById('canvas-3d');
+                    const r3 = c3.getBoundingClientRect();
+                    return {
+                        stageW: st.width,
+                        stageLeft: st.left,
+                        cssAspect: r3.width / r3.height,
+                        bufAspect: c3.width / c3.height
+                    };
+                }"""
+            )
+            assert uw["stageW"] <= 1650 and uw["stageLeft"] > 800
+            assert abs(uw["cssAspect"] - uw["bufAspect"]) < 0.05
+            page.set_viewport_size({"width": 1440, "height": 920})
 
             # Verify Cell performance & Plan experiments tabs
             page.locator("#top-nav [data-tab='performance']").click()

@@ -56,7 +56,8 @@
     .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
     .hub-shell { min-height: 100vh; display: flex; flex-direction: column; }
     .hub-topbar {
-      min-height: 58px; padding: 8px 24px;
+      min-height: 58px;
+      padding: 8px max(28px, calc((100% - 1580px) / 2));
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
       border-bottom: 1px solid var(--rule-soft);
     }
@@ -96,8 +97,9 @@
     }
     .btn-subtle { border: none; color: var(--ink-muted); font-size: 11.5px; padding: 6px 8px; }
     .hub-intro-bar {
-      padding: 8px 32px; border-bottom: 1px solid var(--rule-soft); background: var(--bg-elevated);
-      display: flex; align-items: center; justify-content: space-between; gap: 14px; font-size: 12px;
+      padding: 8px max(28px, calc((100% - 1580px) / 2));
+      border-bottom: 1px solid var(--rule-soft); background: var(--bg-elevated);
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 12px;
     }
     .intro-link-btn {
       background: none; border: none; padding: 0; color: var(--accent);
@@ -108,12 +110,13 @@
       width: 22px; height: 22px; line-height: 1; font-size: 14px; cursor: pointer;
     }
     .hub-stage {
-      flex: 1; padding: 18px 32px 24px;
-      display: grid; grid-template-columns: 312px minmax(0, 1fr); gap: 28px; align-items: start;
+      flex: 1; width: 100%; max-width: 1636px; margin: 0 auto; padding: 18px 28px 24px;
+      display: grid; grid-template-columns: 316px minmax(0, 1fr); gap: 28px; align-items: start;
     }
     .pane-slices-grid {
-      display: grid; grid-template-columns: minmax(0, 1fr) 402px; gap: 26px; align-items: start;
+      display: grid; grid-template-columns: minmax(0, 1fr) 408px; gap: 26px; align-items: start;
     }
+    #pane-view3d { max-width: 1120px; }
     @media (max-width: 1240px) {
       .pane-slices-grid { grid-template-columns: 1fr; }
     }
@@ -121,6 +124,7 @@
       .hub-topbar { padding: 8px 14px; }
       .hub-intro-bar { padding: 8px 14px; flex-wrap: wrap; }
       .hub-stage { padding: 14px 16px 22px; grid-template-columns: 1fr; }
+      .hub-footer { padding: 12px 16px; }
       .hub-nav { width: 100%; order: 3; gap: 12px; padding-top: 4px; border-top: 1px solid var(--rule-soft); }
     }
     .sec-heading {
@@ -186,9 +190,11 @@
       width: 100%; border: 5px solid #000000; background: #07090E; line-height: 0; position: relative;
     }
     .micrograph-frame canvas {
-      width: 100%; height: 470px; display: block; cursor: crosshair;
+      width: 100%; aspect-ratio: 15 / 11; height: auto; max-height: 550px; min-height: 320px; display: block; cursor: crosshair;
     }
-    #canvas-3d { cursor: grab; touch-action: none; height: 500px; }
+    #canvas-3d {
+      cursor: grab; touch-action: none; aspect-ratio: 16 / 10; height: auto; max-height: 600px; min-height: 360px;
+    }
     #canvas-3d:active { cursor: grabbing; }
     .probe-bar {
       width: 100%; padding: 5px 10px; background: #0C1018; color: #CBD5E1;
@@ -214,7 +220,7 @@
     .chart-box canvas { width: 100%; display: block; }
     .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
     @media (max-width: 860px) { .compare-grid { grid-template-columns: 1fr; } }
-    .compare-grid .micrograph-frame canvas { height: 370px; }
+    .compare-grid .micrograph-frame canvas { aspect-ratio: 5 / 4; height: auto; max-height: 430px; min-height: 280px; }
     .guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
     @media (max-width: 740px) { .guide-grid { grid-template-columns: 1fr; } }
     .guide-card {
@@ -231,7 +237,9 @@
     .tech-details { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--rule-soft); font-size: 11px; color: var(--ink-muted); }
     .tech-details summary { cursor: pointer; font-weight: 600; }
     .hub-footer {
-      margin-top: auto; padding: 12px 32px; border-top: 1.5px solid var(--rule-strong);
+      margin-top: auto;
+      padding: 12px max(28px, calc((100% - 1580px) / 2));
+      border-top: 1.5px solid var(--rule-strong);
       background: var(--bg-elevated); display: flex; flex-wrap: wrap; align-items: center;
       justify-content: space-between; gap: 12px; font-size: 11.5px;
     }
@@ -297,7 +305,7 @@
     <aside>
       <div class="sec-heading">
         <span>Sample &amp; Physics</span>
-        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.6.0 · OpenImpala 5.2.0</span>
+        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.6.1 · OpenImpala 5.2.0</span>
       </div>
       <div class="source-bar" id="source-bar">
         <button class="source-btn active" data-src="generate" type="button">Generate 3D</button>
@@ -371,9 +379,9 @@
           </div>
           <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" id="chk-auto-vox" checked /> Auto voxel (≥ 8 px / feature)
+              <input type="checkbox" id="chk-auto-vox" checked /> Auto voxel (~6 px / feature)
             </label>
-            <input type="number" id="inp-vox-manual" min="0.2" max="10" step="0.05" value="1.30" style="width:80px;padding:4px 6px;" disabled />
+            <input type="number" id="inp-vox-manual" min="0.2" max="10" step="0.05" value="1.85" style="width:80px;padding:4px 6px;" disabled />
           </div>
         </details>
 
@@ -500,7 +508,7 @@
               <input type="range" id="inp-sim-slice" min="0" max="63" step="1" value="32" />
             </div>
             <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" id="chk-smooth-pores" checked /> Smooth pore field
+              <input type="checkbox" id="chk-smooth-pores" checked /> Smooth contours &amp; field
             </label>
             <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
               <input type="checkbox" id="chk-zoom-roi" checked /> Highlight peak flux throat
