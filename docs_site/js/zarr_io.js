@@ -19,8 +19,8 @@ export const XCT_DATASETS = {
     chunks: [16, 192, 192],
     defaultRoiMode: "full2x",
     defaultSegMode: "curated_3d",
-    curatedSegLabel: "3D Paganin phase retrieval",
-    displayThresholds: [134],
+    curatedSegLabel: "3D Paganin + tubular axial closing",
+    displayThresholds: [],
     globalThresholdHint: 128,
     haloOffset: 14,
     maxHoleArea: 8,
@@ -67,7 +67,7 @@ export const XCT_DATASETS = {
     defaultRoiMode: "full2x",
     defaultSegMode: "curated_3d",
     curatedSegLabel: "3D Paganin phase retrieval",
-    displayThresholds: [77],
+    displayThresholds: [],
     globalThresholdHint: 85,
     haloOffset: 8,
     maxHoleArea: 8,
@@ -130,7 +130,7 @@ export const XCT_DATASETS = {
 
 const chunkCache = new Map();
 const globalThreshCache = new Map();
-const ZARR_ASSET_VER = "0.6.5";
+const ZARR_ASSET_VER = "0.6.6";
 
 export async function inflateZlibBytes(u8) {
   for (const fmt of ["deflate", "deflate-raw"]) {

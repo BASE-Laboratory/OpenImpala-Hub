@@ -8,7 +8,7 @@
  * 3. Exact widescreen / ultrawide aspect-ratio preservation (`rw / rh === cssW / cssH`).
  */
 
-import { cmapRGB } from "./render2d.js?v=0.6.5";
+import { cmapRGB } from "./render2d.js?v=0.6.6";
 
 function projectPoint(x, y, z, cam) {
   const dx = x - cam.cx, dy = y - cam.cy, dz = z - cam.cz;
