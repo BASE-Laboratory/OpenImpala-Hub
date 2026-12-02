@@ -1332,7 +1332,7 @@ def register_callbacks(app: Dash, registry: RunRegistry) -> None:
             sl = load_lazy_slice(str(tp.path), int(z_idx or 0))
             fig_hist = build_slice_histogram_figure(sl["hist"], sl["edges"], height=205, dark_mode=dark)
 
-            if ds_key == "dls_i12_felt":
+            if ds_key == "dls_i12_felt" and len(ds.timepoints) >= 3:
                 fig_ec = build_compression_step_figure(
                     ["68 kPa", "238 kPa", "451 kPa"],
                     [68.0, 238.0, 451.0],

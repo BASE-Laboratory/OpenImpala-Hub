@@ -75,11 +75,23 @@ def _info_popover(text: str, *, flip: bool = False) -> html.Details:
 def _generator_options() -> list[dict]:
     gallery = list_porousdiff_gallery()
     pd_label = (
-        "DLS I12 / PorousDiff · Carbon felt (2× binned, 3.2 µm)"
+        "DLS I12 451 kPa Carbon Felt XCT (ring-audited, 3.2 µm)"
         if gallery
         else "PorousDiff AI · Carbon felt"
     )
     return [
+        {
+            "label": "Non-woven PAN carbon felt (3D SDF + resin web)",
+            "value": "carbon_felt",
+        },
+        {
+            "label": "Calendered 3-phase battery cathode (NMC + CBD)",
+            "value": "multiphase_electrode",
+        },
+        {
+            "label": "Bicontinuous spinodal / ceramic cermet",
+            "value": "gaussian_blobs",
+        },
         {
             "label": pd_label,
             "value": "porousdiff_gallery",
@@ -89,20 +101,8 @@ def _generator_options() -> list[dict]:
             "value": "two_phase_xct",
         },
         {
-            "label": "Custom carbon felt (synthetic fibres + coating)",
-            "value": "carbon_felt",
-        },
-        {
-            "label": "Custom 3-phase battery cathode (NMC + binder)",
-            "value": "multiphase_electrode",
-        },
-        {
             "label": "Sphere packing (synthetic)",
             "value": "overlapping_spheres",
-        },
-        {
-            "label": "Porous foam (random blobs)",
-            "value": "gaussian_blobs",
         },
         {
             "label": "Benchmark 8-sphere pack (100³)",
@@ -325,7 +325,7 @@ def build_hub_layout(registry: RunRegistry) -> html.Div:
                                             dcc.Dropdown(
                                                 id="source-kind-dropdown",
                                                 options=_generator_options(),
-                                                value="porousdiff_gallery",
+                                                value="carbon_felt",
                                                 clearable=False,
                                             ),
                                         ],

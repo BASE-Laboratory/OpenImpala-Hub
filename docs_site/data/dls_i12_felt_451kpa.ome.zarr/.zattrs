@@ -53,9 +53,10 @@
         "beamline": "DLS_I12",
         "clamping_kpa": 451.0,
         "data_origin": "benchmark_xct",
-        "git_sha": "438405c05580",
-        "porosity": 0.747,
-        "written_at_utc": "2026-11-25T20:44:18.501707+00:00"
+        "git_sha": "74224f3795eb",
+        "porosity": 0.7505,
+        "ring_r2": 0.0335,
+        "written_at_utc": "2026-12-01T23:13:59.183439+00:00"
     },
     "image-label": {
         "colors": [

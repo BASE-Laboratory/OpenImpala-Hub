@@ -53,10 +53,11 @@
         "beamline": "DLS_I12",
         "clamping_kpa": 451.0,
         "data_origin": "benchmark_xct",
-        "git_sha": "438405c05580",
-        "label": "0.053 mV/V (451 kPa)",
-        "sample": "virgin_carbon_felt",
-        "written_at_utc": "2026-11-25T20:44:16.434042+00:00"
+        "dering_filter": "basecoat.remove_rings_polar_conservative",
+        "git_sha": "74224f3795eb",
+        "ring_r2": 0.0335,
+        "sample": "virgin_pan_carbon_felt",
+        "written_at_utc": "2026-12-01T23:13:57.413981+00:00"
     },
     "multiscales": [
         {

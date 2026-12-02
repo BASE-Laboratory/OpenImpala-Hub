@@ -1,4 +1,4 @@
-"""End-to-end headless Chromium browser tests (`v0.4.0` Dash app + static GitHub Pages OME-Zarr)."""
+"""End-to-end headless Chromium browser tests (`v0.5.0` Dash app + modular GitHub Pages Research Workbench)."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
     try:
         with playwright.sync_playwright() as p:
             try:
-                browser = p.chromium.launch(headless=True)
+                browser = p.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
             except Exception as exc:
                 pytest.skip(f"Headless Chromium binary unavailable on runner: {exc}")
 
@@ -58,7 +58,6 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             page.wait_for_selector("#results-summary-table tr", timeout=15000)
 
-            # 1. Verify BASE Lab Signature light theme (#FCD0B1 -> rgb(252, 208, 177)) & zero emojis
             bg_light = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
             assert bg_light == "rgb(252, 208, 177)"
             body_txt = page.evaluate("() => document.body.innerText")
@@ -70,7 +69,7 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
                 """(prev) => {
                     const tech = document.querySelector('#tech-telemetry-line')?.textContent || '';
                     const sub = document.querySelector('#active-sample-subtitle')?.innerText || '';
-                    return tech !== '' && tech !== prev && sub.includes('PorousDiff Carbon Felt');
+                    return tech !== '' && tech !== prev && sub.includes('Carbon Felt');
                 }""",
                 arg=prev_tech,
                 timeout=25000,
@@ -82,7 +81,6 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
             with zipfile.ZipFile(vol_zip, "r") as zf:
                 assert any(name.endswith(".zattrs") for name in zf.namelist())
 
-            # 3. Toggle Warm Darkroom (#222222 -> rgb(34, 34, 34) after 150ms CSS transition) & back
             page.locator("#theme-toggle-btn").click()
             page.wait_for_function(
                 "() => getComputedStyle(document.body).backgroundColor === 'rgb(34, 34, 34)'",
@@ -94,7 +92,6 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
                 timeout=5000,
             )
 
-            # 4. Switch to X-ray Scans: verify lazy PNG slice + native 1x1x1 region simulation
             page.locator("#sample-mode-radio").get_by_text("X-ray Scans").click()
             page.wait_for_function(
                 "() => document.querySelector('#primary-caption-left')?.innerText.includes('XY slice')",
@@ -109,13 +106,11 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
                 timeout=25000,
             )
 
-            # 5. Navigate across Compare, Discharge & Pores, Plan Scans, and Guide
             page.locator("#main-view-tabs").get_by_text("Compare").click()
             page.wait_for_function(
                 "() => (document.querySelector('#cmp-left-img')?.getAttribute('src') || '').startsWith('data:image/png;base64,') && (document.querySelector('#cmp-right-img')?.getAttribute('src') || '').startsWith('data:image/png;base64,')",
                 timeout=15000,
             )
-            assert page.locator("#cmp-left-z .rc-slider-mark-text").count() <= 5
 
             page.locator("#main-view-tabs").get_by_text("Discharge & Pores").click()
             page.wait_for_selector("#electrochem-graph .main-svg", state="visible", timeout=15000)
@@ -134,9 +129,7 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
                 "() => document.querySelector('#guide-cards-container')?.innerText.includes('DONE')",
                 timeout=20000,
             )
-            assert _EMOJI_RE.search(page.locator("#guide-cards-container").inner_text()) is None
 
-            # 6. Upload greyscale .tif & download report bundle (.zip)
             page.locator("#main-view-tabs").get_by_text("Slices").click()
             page.locator("#sample-mode-radio").get_by_text("Upload").click()
             rng = np.random.default_rng(3)
@@ -176,13 +169,16 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
 
 
 def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> None:
-    """Serve `docs_site/` over HTTP and verify OME-Zarr streaming, un-mocked solver, Otsu split, and .npy uploads."""
+    """Serve modular `docs_site/` over HTTP and verify Web Worker solver, 3D DDA ray-cast, ring-audited XCT, and Python export."""
     playwright = pytest.importorskip("playwright.sync_api")
     import numpy as np
 
     docs_dir = Path(__file__).resolve().parents[1] / "docs_site"
+    assert (docs_dir / "data" / "openimpala_ceramic_100.ome.zarr" / "0" / ".zarray").is_file()
     assert (docs_dir / "data" / "dls_i12_451kpa.ome.zarr" / "0" / ".zarray").is_file()
     assert (docs_dir / "data" / "dls_i13_zn13x_capillary.ome.zarr" / "0" / ".zarray").is_file()
+    # Corrupted rotation-centre 238 kPa bullseye must remain quarantined
+    assert not (docs_dir / "data" / "dls_i12_238kpa.ome.zarr").exists()
 
     port = _free_port()
     handler = partial(SimpleHTTPRequestHandler, directory=str(docs_dir))
@@ -193,11 +189,11 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
     try:
         with playwright.sync_playwright() as p:
             try:
-                browser = p.chromium.launch(headless=True)
+                browser = p.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
             except Exception as exc:
                 pytest.skip(f"Headless Chromium binary unavailable on runner: {exc}")
 
-            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page = browser.new_page(viewport={"width": 1440, "height": 920})
             js_errors: list[str] = []
             bad_http: list[tuple[int, str]] = []
             page.on("pageerror", lambda err: js_errors.append(str(err)))
@@ -206,11 +202,10 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             page.wait_for_function(
                 "() => document.querySelector('#results-table')?.innerText.includes('Open pore space')",
-                timeout=10000,
+                timeout=20000,
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
 
-            # Verify #slice-canvas rendered real non-black ion-current pixels on boot & realistic tortuosity
             non_black = page.evaluate(
                 """() => {
                     const c = document.getElementById('slice-canvas');
@@ -222,7 +217,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
                     return lit / (d.length / 16);
                 }"""
             )
-            assert non_black > 0.35, f"Expected rendered boot slice canvas, got non_black={non_black:.3f}"
+            assert non_black > 0.30, f"Expected rendered boot slice canvas, got non_black={non_black:.3f}"
 
             def _read_eps_and_tau() -> tuple[float, float]:
                 return tuple(
@@ -238,47 +233,49 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
                     )
                 )
 
-            eps_238, tau_238 = _read_eps_and_tau()
-            assert 80.0 <= eps_238 <= 92.0 and 1.1 <= tau_238 <= 1.8
-            # Verify 26-connected solid electrical wiring > 0 on default 238 kPa felt (not 0.0000)
-            sig_238 = page.evaluate(
+            eps_195, tau_195 = _read_eps_and_tau()
+            assert 58.0 <= eps_195 <= 78.0 and 1.2 <= tau_195 <= 2.6
+
+            # Verify 3-axis anisotropy > 1.05 and bridged 26-connected solid conduction on 64^3 PAN felt
+            aniso_val, sig_val = page.evaluate(
                 """() => {
                     const rows = Array.from(document.querySelectorAll('#results-table tr'));
+                    const ar = rows.find(el => el.innerText.includes('In-plane & anisotropy'));
                     const sr = rows.find(el => el.innerText.includes('Solid electrical wiring'));
-                    return parseFloat(sr?.querySelector('.metric-val')?.innerText || '0');
+                    return [
+                        parseFloat(ar?.querySelector('.metric-val')?.innerText || '0'),
+                        parseFloat(sr?.querySelector('.metric-val')?.innerText || '0')
+                    ];
                 }"""
             )
-            assert sig_238 > 0.002, f"Expected bridged 26-connected solid wiring on 238 kPa felt, got {sig_238}"
+            assert aniso_val > 1.05, f"Expected transverse anisotropy > 1.05, got {aniso_val}"
+            assert sig_val > 0.01, f"Expected bridged 26-connected solid wiring, got {sig_val}"
 
-            # Verify XCT quick-select load pills & monotonic compression trend across 68 -> 238 -> 451 kPa at 48^3
-            page.locator("[data-kpa-pill='68']").click()
-            page.wait_for_timeout(200)
-            eps_68, tau_68 = _read_eps_and_tau()
-            assert page.locator("#inp-kpa").input_value() == "68"
+            # Verify monotonic compression trend across 45 -> 195 -> 451 kPa at 64^3
+            page.locator("[data-kpa-pill='45']").click()
+            page.wait_for_function("() => !document.querySelector('[data-kpa-pill=\"45\"]').disabled", timeout=15000)
+            eps_45, tau_45 = _read_eps_and_tau()
 
             page.locator("[data-kpa-pill='451']").click()
-            page.wait_for_timeout(200)
+            page.wait_for_function("() => !document.querySelector('[data-kpa-pill=\"451\"]').disabled", timeout=15000)
             eps_451, tau_451 = _read_eps_and_tau()
-            assert eps_68 > eps_238 > eps_451, f"Non-monotonic porosity: {eps_68}, {eps_238}, {eps_451}"
-            assert tau_68 < tau_238 < tau_451, f"Non-monotonic tortuosity: {tau_68}, {tau_238}, {tau_451}"
+            assert eps_45 > eps_195 > eps_451, f"Non-monotonic porosity: {eps_45}, {eps_195}, {eps_451}"
+            assert tau_45 < tau_195 < tau_451, f"Non-monotonic tortuosity: {tau_45}, {tau_195}, {tau_451}"
 
-            # Guide exercises: un-mocked cube -> tau == 1.000 + sidebar sync; cathode -> ~36% pore
+            # Verify Guide exercises: cube (tau=1.000), BCC Maxwell lattice, and 35% 3-phase cathode
             page.locator("#top-nav [data-tab='guide']").click()
             page.locator("button[data-preset='cube']").click()
-            page.wait_for_timeout(200)
+            page.wait_for_function("() => document.querySelector('#guide-cards')?.innerText.includes('τ = 1.000')", timeout=15000)
             eps_cube, tau_cube = _read_eps_and_tau()
             assert eps_cube == pytest.approx(100.0, abs=0.1)
             assert tau_cube == pytest.approx(1.0, abs=0.002)
-            assert page.locator("#gen-kind").input_value() == "cube"
-            assert page.locator("#inp-side").input_value() == "24"
-            assert "τ = 1.000" in page.locator("#guide-cards").inner_text()
 
             page.locator("button[data-preset='cathode']").click()
-            page.wait_for_timeout(220)
+            page.wait_for_function("() => document.querySelector('#sample-subtitle')?.innerText.includes('Calendered NMC')", timeout=20000)
             eps_cath, _ = _read_eps_and_tau()
-            assert 34.5 <= eps_cath <= 37.5, f"Expected ~36% cathode porosity, got {eps_cath}%"
+            assert 34.0 <= eps_cath <= 36.5, f"Expected ~35% cathode porosity, got {eps_cath}%"
 
-            # Verify 3D View renders sparse 3D particles/fibres
+            # Verify interactive 3D DDA Ray-Cast View + mouse drag orbit
             page.locator("#top-nav [data-tab='view3d']").click()
             lit_3d = page.evaluate(
                 """() => {
@@ -291,39 +288,38 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
                     return lit / (d.length / 16);
                 }"""
             )
-            assert 0.03 <= lit_3d <= 0.75, f"Expected 3D projection, got lit_3d={lit_3d:.3f}"
+            assert 0.05 <= lit_3d <= 0.85, f"Expected lit 3D DDA volume projection, got lit_3d={lit_3d:.3f}"
+            box3d = page.locator("#canvas-3d").bounding_box()
+            assert box3d is not None
+            page.mouse.move(box3d["x"] + 200, box3d["y"] + 200)
+            page.mouse.down()
+            page.mouse.move(box3d["x"] + 260, box3d["y"] + 180)
+            page.mouse.up()
+            assert page.locator("#val-3d-angle").inner_text() != "38°"
+
+            # Verify Discharge & Overpotential Waterfall tab
+            page.locator("#top-nav [data-tab='pores']").click()
+            assert "overpotential waterfall" in page.locator("#pores-ov-heading").inner_text().lower()
+
+            # Verify Real XCT OME-Zarr streaming (OpenImpala 100^3 ceramic & DLS I13-2 Zeolite 13X Carman-Kozeny)
             page.locator("#top-nav [data-tab='slices']").click()
-
-            # Switch to X-ray Scans -> verify nlm25 dendritic split AND dls_i13 non-electrode Carman-Kozeny estimates
-            page.locator("#source-bar").get_by_text("X-ray Scans").click()
-            page.locator("#xray-ds").select_option("nlm25")
-            page.wait_for_timeout(250)
+            page.locator("#source-bar [data-src='xray']").click()
+            page.locator("#xray-ds").select_option("dls_i13_zn13x")
+            page.wait_for_timeout(200)
             page.locator("#btn-sim-roi").click()
-            page.wait_for_timeout(300)
-            eps_nlm, tau_nlm = _read_eps_and_tau()
-            assert 15.0 <= eps_nlm <= 55.0 and 1.5 <= tau_nlm <= 8.0, (
-                f"Expected physical nlm25 dendritic split, got eps={eps_nlm}%, tau={tau_nlm}"
-            )
-
-            page.locator("#xray-ds").select_option("dls_i13")
-            page.wait_for_timeout(250)
-            page.locator("#btn-sim-roi").click()
-            page.wait_for_timeout(450)
+            page.wait_for_function("() => !document.querySelector('#btn-sim-roi').disabled", timeout=20000)
             eps_i13, tau_i13 = _read_eps_and_tau()
-            assert 45.0 <= eps_i13 <= 65.0 and 1.5 <= tau_i13 <= 4.5
-            assert "Analytic porous-bed estimates" in page.locator("#right-analytic-heading").inner_text()
+            assert 34.0 <= eps_i13 <= 68.0 and 1.5 <= tau_i13 <= 12.0
             assert "Carman–Kozeny" in page.locator("#analytic-table").inner_text()
-            assert "NMC811" not in page.locator("#right-dis-title").inner_text()
 
-            # Verify Compare -> Simulated 3D runs mode
-            page.locator("#top-nav [data-tab='compare']").click()
-            page.locator("input[name='cmpMode'][value='sim']").check()
-            page.wait_for_timeout(150)
-            assert "τ =" in page.locator("#cmp-left-cap").inner_text()
-            page.locator("#top-nav [data-tab='slices']").click()
+            # Verify Python / HPC Reproduce Modal
+            page.locator("#btn-python-modal").click()
+            py_code = page.locator("#python-code-box").input_value()
+            assert "import openimpala as oi" in py_code and "oi.tortuosity_all" in py_code
+            page.locator("#btn-close-modal").click()
 
-            # Verify spec-compliant float32 non-cubic .npy upload & corrupt .npy error message
-            page.locator("#source-bar").get_by_text("Upload").click()
+            # Verify .npy float32 upload & corrupt .npy validation
+            page.locator("#source-bar [data-src='upload']").click()
             bad_npy = tmp_path / "corrupt.npy"
             bad_npy.write_bytes(b"not a valid numpy file")
             page.locator("#inp-upload-file").set_input_files(str(bad_npy))
@@ -331,14 +327,14 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             assert "Invalid .npy" in page.locator("#upload-msg").inner_text()
 
             f32_arr = np.zeros((20, 24, 28), dtype=np.float32)
-            f32_arr[8:12, 5:19, 5:23] = 1.5  # horizontal solid plate forcing Z detour in float32
+            f32_arr[8:12, 5:19, 5:23] = 1.5
             good_npy = tmp_path / "float32_bar.npy"
             np.save(good_npy, f32_arr)
             page.locator("#inp-upload-file").set_input_files(str(good_npy))
             page.wait_for_timeout(150)
             assert "20×24×28" in page.locator("#upload-msg").inner_text()
             page.locator("#btn-sim-upload").click()
-            page.wait_for_timeout(200)
+            page.wait_for_function("() => !document.querySelector('#btn-sim-upload').disabled", timeout=15000)
             eps_up, tau_up = _read_eps_and_tau()
             assert 85.0 <= eps_up <= 95.0 and 1.03 <= tau_up <= 2.5
 

@@ -126,3 +126,35 @@ def test_v52_active_ssa_and_native_flux_pocket_zeroing() -> None:
     assert np.allclose(run.flux_field[:, 2:6, 2:6], 1.0, atol=1e-3)
 
 
+def test_bundled_xct_stores_pass_radial_ring_gate_and_cathode_percolates() -> None:
+    """Every greyscale OME-Zarr in docs_site/data/ must pass radial_ring_r2 < 0.08, and calendered cathode active particles percolate."""
+    import importlib.util
+    from pathlib import Path
+    from scipy import ndimage
+    from basecoat import read_ome_zarr
+    from openimpala_hub.engine.generators import generate_calendered_cathode
+
+    repo_root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "build_pages_zarr_demo", repo_root / "scripts" / "build_pages_zarr_demo.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    data_dir = repo_root / "docs_site" / "data"
+    assert not (data_dir / "dls_i12_238kpa.ome.zarr").exists()
+    for store_name in ("dls_i12_451kpa.ome.zarr", "dls_i13_zn13x_capillary.ome.zarr"):
+        vol = read_ome_zarr(data_dir / store_name)
+        r2, _ = mod.radial_ring_r2(np.asarray(vol.data))
+        assert r2 < mod.MAX_ALLOWED_RING_R2, f"{store_name} failed ring gate: R²={r2:.4f}"
+
+    cath = generate_calendered_cathode((48, 48, 48), porosity=0.35, binder_fraction=0.12, seed=108)
+    solid_mask = cath > 0
+    lbl, _ = ndimage.label(solid_mask, structure=np.ones((3, 3, 3), dtype=bool))
+    counts = np.bincount(lbl.ravel())[1:]
+    largest_frac = float(counts.max()) / float(np.count_nonzero(solid_mask))
+    assert largest_frac > 0.96, f"Expected contact-jammed cathode skeleton >96% connected, got {largest_frac:.3f}"
+
+
+

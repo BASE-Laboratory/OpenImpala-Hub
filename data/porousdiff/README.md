@@ -1,24 +1,11 @@
-# `PorousDiff` & Diamond Light Source `I12` Gallery (`data/porousdiff/`)
+# Curated & Learned Microstructure Store (`data/porousdiff/`)
 
-Bundled by default (`90 KB` total, RFC 1950 `zlib` OME-Zarr v0.4):
-- `dls_i12_felt_068kpa.ome.zarr` — Segmented virgin carbon felt at `68 kPa` (`0.008 mV/V`, `64 × 96 × 96` @ `3.2 µm/px`, topology-preserving `2×` max-pooled from `1.6 µm/px` Diamond Light Source `I12` synchrotron tomography).
-- `dls_i12_felt_238kpa.ome.zarr` — Segmented virgin carbon felt at `238 kPa` (`0.028 mV/V`, `64 × 96 × 96` @ `3.2 µm/px`).
-- `dls_i12_felt_451kpa.ome.zarr` — Segmented virgin carbon felt at `451 kPa` (`0.053 mV/V`, `64 × 96 × 96` @ `3.2 µm/px`).
+Contains ring-audited calibrated OME-Zarr v0.4 volumes for `porousdiff_gallery`:
+- `dls_i12_felt_451kpa.ome.zarr`: Off-axis Diamond Light Source I12 virgin PAN carbon felt
+  at `451 kPa` (`64 x 96 x 96` at `3.2 um/px`, polar de-ringed via `basecoat`, `ring_r2 = 0.037`).
 
-You can drop additional calibrated OME-Zarr v0.4 stores (`.ome.zarr`) exported from `BASE-Laboratory/PorousDiff` (`feature/paper-ready-conditional` on Isambard-AI GH200) into this directory (or point `$OPENIMPALA_HUB_POROUSDIFF_DIR` at an external volume).
-
-## Automatic Discovery
-
-1. **Filename convention:** Any directory named `*_150kpa.ome.zarr` (or `.tif` / `.npy`) is discovered automatically by `openimpala_hub.engine.generators.list_porousdiff_gallery()`, parsing the clamping pressure in `kPa` and recording `data_origin="porousdiff"` in exported manifests.
-2. **Optional `gallery_manifest.json`:** For explicit multi-material metadata, add a `gallery_manifest.json` list:
-
-```json
-[
-  {
-    "id": "cuhcf_50kpa_seed0",
-    "label": "PorousDiff CuHCF Felt (50 kPa)",
-    "clamping_kpa": 50.0,
-    "path": "cuhcf_50kpa_seed0.ome.zarr"
-  }
-]
-```
+Note: Upstream `0.008 mV/V` (`68 kPa`) and `0.028 mV/V` (`238 kPa`) centre extracts were
+removed in `v0.5.0` after forensic audit showed `0.028 mV/V` was cropped dead on the
+synchrotron rotation-axis bullseye (`ring_r2 = 0.450`). Drop off-axis `.ome.zarr` extracts
+from `scripts/extract_offaxis_i12_crops.py` or trained `PorousDiff` conditional UNet
+generations here to expand the gallery.
