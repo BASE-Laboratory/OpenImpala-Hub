@@ -7,7 +7,7 @@
       "label": "DLS I12 Virgin PAN Carbon Felt \u00b7 451 kPa (1.30 um/px)",
       "clamping_kpa": 451.0,
       "ring_r2": 0.0296,
-      "porosity_3d": 0.6976,
+      "porosity_3d": 0.6627,
       "shape_zyx": [
         128,
         192,

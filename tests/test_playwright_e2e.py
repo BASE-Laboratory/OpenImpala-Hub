@@ -209,7 +209,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.6.5 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
+            assert "Hub 0.6.6 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
 
             # Verify VRFB default boot has zero Li-ion C-rate / GPa / BPX labels (including in SMS mechanics card!)
             page.wait_for_function(
@@ -313,7 +313,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
                 timeout=20000,
             )
             eps_i12, tau_i12 = _read_eps_and_tau()
-            assert 66.0 <= eps_i12 <= 73.0 and 1.38 <= tau_i12 <= 1.58
+            assert 61.5 <= eps_i12 <= 70.0 and 1.55 <= tau_i12 <= 1.88
             assert "disconnected" not in page.locator("#results-table").inner_text()
 
             # Verify 3D View (solid, volumetric flux + cutoff/ghost sliders, 3D stress), mouse orbit, AND 3440x1440 ultrawide layout

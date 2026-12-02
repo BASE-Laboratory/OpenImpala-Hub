@@ -9,7 +9,7 @@
  * - Matérn-5/2 GP planner with round ticks, `Ω·cm²` units, and observed session runs.
  */
 
-import { fitMatern52GaussianProcess } from "./electrochem.js?v=0.6.5";
+import { fitMatern52GaussianProcess } from "./electrochem.js?v=0.6.6";
 
 export function cmapRGB(t, name = "magma") {
   const x = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));

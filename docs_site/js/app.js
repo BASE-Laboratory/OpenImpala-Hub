@@ -1,12 +1,12 @@
 /**
- * Main controller for The OpenImpala Hub (`Hub 0.6.5 · OpenImpala 5.2.0`).
+ * Main controller for The OpenImpala Hub (`Hub 0.6.6 · OpenImpala 5.2.0`).
  * Coordinates the off-thread Web Worker 3D transport + `SMS` mechanics solvers,
  * synchrotron/nano-CT OME-Zarr streaming & live contour segmentation, material-locked
  * VRFB vs Li-ion electrochemistry, volumetric 3D flux ray-marching, and Python / JSON exports.
  */
 
-import { executePipelineSync, executeSmsOnlySync } from "./worker_engine.js?v=0.6.5";
-import { autoVoxelSizeUm } from "./generators.js?v=0.6.5";
+import { executePipelineSync, executeSmsOnlySync } from "./worker_engine.js?v=0.6.6";
+import { autoVoxelSizeUm } from "./generators.js?v=0.6.6";
 import {
   XCT_DATASETS,
   fetchXctSlice,
@@ -15,7 +15,7 @@ import {
   resolveXctRoiWindow,
   encodeNpyUint8,
   parseNpyArrayBuffer
-} from "./zarr_io.js?v=0.6.5";
+} from "./zarr_io.js?v=0.6.6";
 import {
   renderSimulatedSlice2D,
   renderRawXctSlice2D,
@@ -23,13 +23,13 @@ import {
   drawOverpotentialAndConnectivityCanvas,
   drawPlanGpCanvas,
   prepCanvas
-} from "./render2d.js?v=0.6.5";
-import { renderVolume3D } from "./render3d.js?v=0.6.5";
+} from "./render2d.js?v=0.6.6";
+import { renderVolume3D } from "./render3d.js?v=0.6.6";
 import {
   buildPythonReproduceScript,
   buildBpxJson,
   buildTransportMetricsJson
-} from "./python_snippet.js?v=0.6.5";
+} from "./python_snippet.js?v=0.6.6";
 
 const state = {
   theme: localStorage.getItem("oi_hub_theme") === "dark" ? "dark" : "light",
@@ -74,7 +74,7 @@ const pendingWorkerReqs = new Map();
 
 function initWorker() {
   try {
-    const w = new Worker(new URL("./worker_engine.js?v=0.6.5", import.meta.url), { type: "module" });
+    const w = new Worker(new URL("./worker_engine.js?v=0.6.6", import.meta.url), { type: "module" });
     solverWorker = w;
     workerReadyPromise = new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), 1200);
@@ -1019,7 +1019,7 @@ function renderValidationTab() {
     {
       key: "i12_xct",
       title: "4. Diamond Light Source I12 carbon felt XCT (451 kPa)",
-      desc: "Streams the Z-destriped synchrotron micro-CT scan with 3D Paganin phase-retrieved OME-Zarr labels/phase (1.30 µm/px, 2× majority-pooled 96×96×64) against compiled C++ AMReX OpenImpala 5.2.0 reference (τ_Z = 1.474, ε = 68.2%).",
+      desc: "Streams the Z-destriped synchrotron micro-CT scan with 3D Paganin + tubular axial-closed OME-Zarr labels/phase (1.30 µm/px, 2× majority-pooled 96×96×64) against compiled C++ AMReX OpenImpala 5.2.0 reference (τ_Z = 1.732, ε = 64.7%).",
       btn: "Run DLS I12 reference check"
     }
   ];
@@ -1117,7 +1117,7 @@ async function runValidationBenchmark(key, btn) {
         cbdDiffusivity: 0.0
       }, onProg);
       run.rawVol = ext.rawRoi;
-      const cppRef = 1.474;
+      const cppRef = 1.732;
       const relDiff = (((run.tau - cppRef) / cppRef) * 100).toFixed(1);
       summaryStr = `ε = ${(run.porosity * 100).toFixed(1)}% · τ_Z = ${run.tau.toFixed(3)} vs C++ AMReX ${cppRef} (${relDiff >= 0 ? "+" : ""}${relDiff}%) · σ_eff = ${run.sigmaZ.toFixed(4)}`;
     }

@@ -43,7 +43,8 @@ import numpy as np
 import openimpala as oi
 from PIL import Image, ImageSequence
 from scipy.fft import fftfreq, irfftn, rfftfreq, rfftn
-from scipy.ndimage import binary_closing, binary_opening, gaussian_filter
+from scipy.ndimage import binary_closing, binary_opening, gaussian_filter, label, map_coordinates, minimum_filter
+from skimage.feature import hessian_matrix
 from skimage.filters import threshold_multiotsu, threshold_otsu
 from skimage.morphology import ball, remove_small_holes, remove_small_objects
 from skimage.restoration import denoise_tv_chambolle
@@ -98,12 +99,95 @@ def paganin_phase_retrieve_3d(vol_u8: np.ndarray, alpha: float = 16.0, bg_sigma:
     return np.clip(np.rint((pag - lo) / max(float(hi - lo), 1.0e-3) * 255.0), 0, 255).astype(np.uint8)
 
 
+def _fill_bright_fresnel_cores_2d(mask2d: np.ndarray, raw2d: np.ndarray, max_px: int = 180, min_gray: float = 95.0) -> np.ndarray:
+    """Fill small enclosed Fresnel core dips inside solid fibres while leaving dark inter-fibre pores untouched."""
+    inv = ~mask2d
+    lbl, n_c = label(inv)
+    if n_c == 0:
+        return mask2d
+    border_ids = set(lbl[0, :]) | set(lbl[-1, :]) | set(lbl[:, 0]) | set(lbl[:, -1])
+    cnts = np.bincount(lbl.ravel())
+    sums = np.bincount(lbl.ravel(), weights=raw2d.ravel())
+    out = mask2d.copy()
+    for cid in range(1, n_c + 1):
+        if cid not in border_ids and 0 < cnts[cid] <= max_px and (sums[cid] / cnts[cid]) >= min_gray:
+            out[lbl == cid] = True
+    return out
+
+
 def segment_i12_paganin_3d(vol_u8: np.ndarray) -> np.ndarray:
-    """Segment DLS I12 carbon felt via 3D Paganin phase retrieval + 3D morphological closing/opening."""
-    pag = paganin_phase_retrieve_3d(vol_u8, alpha=16.0, bg_sigma=28.0)
-    thr = int(threshold_otsu(pag)) + 6
-    seg = binary_opening(binary_closing(pag > thr, structure=ball(1)), structure=ball(1))
-    seg = remove_small_holes(remove_small_objects(seg, max_size=120), max_size=120)
+    """
+    Segment DLS I12 451 kPa PAN carbon felt via 3-stage synchrotron phase-contrast tubular recovery:
+    1. Per-Z right-border cupping suppression + anisotropic Fresnel-scale Paganin (`alpha_xy=10.5, alpha_z=2.2`)
+       inverting the inline Fresnel fringe across `20 px` oblique sections without Z-eroding tilted cylinders.
+    2. 3D rolling-ball lower-envelope background subtraction (`minimum_filter` + Gaussian) removing planar
+       FBP dark/bright streak bands so local cylinder contrast is invariant along every fibre.
+    3. 3D Hessian cylinder-tangent 1D axial closing (`sigma=3.4 px`, `s in [-8.5..+8.5]` along eigenvector `v_2`)
+       healing transverse FBP shadow crossings without widening cylinder diameter, plus intensity-gated core fill.
+    """
+    vol = vol_u8.astype(np.float32)
+
+    y_med_zx = np.percentile(vol, 45.0, axis=1)
+    interior_ref = np.median(y_med_zx[:, 150:176], axis=1, keepdims=True)
+    ramp_excess = np.maximum(0.0, gaussian_filter(y_med_zx - interior_ref, sigma=(2.0, 1.0)))
+    edge_w = np.zeros((1, 1, vol.shape[2]), dtype=np.float32)
+    edge_w[0, 0, 180:] = np.linspace(0.0, 1.0, vol.shape[2] - 180)
+    vol = vol - ramp_excess[:, None, :] * edge_w
+
+    pad = np.pad(vol, 14, mode="reflect")
+    nz_p, ny_p, nx_p = pad.shape
+    kz = fftfreq(nz_p)[:, None, None] * (2.0 * np.pi)
+    ky = fftfreq(ny_p)[None, :, None] * (2.0 * np.pi)
+    kx = rfftfreq(nx_p)[None, None, :] * (2.0 * np.pi)
+    pag = irfftn(
+        rfftn(pad) / (1.0 + 10.5 * (ky**2 + kx**2) + 2.2 * (kz**2)),
+        s=pad.shape,
+    )[14:-14, 14:-14, 14:-14]
+
+    lower_env = minimum_filter(pag, size=(9, 17, 17), mode="reflect")
+    bg_field = gaussian_filter(lower_env, sigma=(4.5, 9.0, 9.0), mode="reflect")
+    norm = pag - 0.82 * (bg_field - float(np.median(bg_field)))
+
+    Hzz, Hzy, Hzx, Hyy, Hyx, Hxx = hessian_matrix(norm, sigma=3.4, order="rc", use_gaussian_derivatives=True)
+    nz, ny, nx = norm.shape
+    M = np.empty((nz, ny, nx, 3, 3), dtype=np.float32)
+    M[..., 0, 0] = Hzz; M[..., 0, 1] = Hzy; M[..., 0, 2] = Hzx
+    M[..., 1, 0] = Hzy; M[..., 1, 1] = Hyy; M[..., 1, 2] = Hyx
+    M[..., 2, 0] = Hzx; M[..., 2, 1] = Hyx; M[..., 2, 2] = Hxx
+    w, v = np.linalg.eigh(M)
+    t_vec = v[..., :, 2]
+
+    lam_cross = -0.5 * (np.minimum(w[..., 0], 0.0) + np.minimum(w[..., 1], 0.0))
+    p96 = float(np.percentile(lam_cross, 96.0))
+    tube_conf = np.clip(lam_cross / max(p96 * 0.28, 1.0e-3), 0.0, 1.0)
+
+    zz, yy, xx = np.meshgrid(
+        np.arange(nz, dtype=np.float32),
+        np.arange(ny, dtype=np.float32),
+        np.arange(nx, dtype=np.float32),
+        indexing="ij",
+    )
+    steps = np.linspace(-8.5, 8.5, 9, dtype=np.float32)
+    samples = np.empty((len(steps), nz, ny, nx), dtype=np.float32)
+    for k, s in enumerate(steps):
+        coords = np.array([
+            np.clip(zz + s * t_vec[..., 0], 0, nz - 1),
+            np.clip(yy + s * t_vec[..., 1], 0, ny - 1),
+            np.clip(xx + s * t_vec[..., 2], 0, nx - 1),
+        ])
+        samples[k] = map_coordinates(norm, coords, order=1, mode="nearest")
+
+    axial_closed = np.percentile(samples, 70.0, axis=0).astype(np.float32)
+    axial_mean = np.mean(samples, axis=0).astype(np.float32)
+    enh = norm * (1.0 - tube_conf) + (0.65 * axial_closed + 0.35 * axial_mean) * tube_conf
+
+    lo, hi = np.percentile(enh, [1.0, 99.6])
+    enh_u8 = np.clip(np.rint((enh - lo) / max(float(hi - lo), 1.0e-3) * 255.0), 0, 255).astype(np.uint8)
+    thr = int(threshold_otsu(enh_u8)) + 16
+    seg = binary_opening(binary_closing(enh_u8 > thr, structure=ball(1)), structure=ball(1))
+    seg = remove_small_holes(remove_small_objects(seg, max_size=140), max_size=180)
+    for z_i in range(nz):
+        seg[z_i] = _fill_bright_fresnel_cores_2d(seg[z_i], vol_u8[z_i], max_px=180, min_gray=95.0)
     return seg.astype(np.uint8)
 
 

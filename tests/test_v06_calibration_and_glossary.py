@@ -261,6 +261,10 @@ const i13Interior = await extractXctRoiPhaseVolume("dls_i13_zn13x", {{
   cx: 245, cy: 165, cz: 24, roiMode: "64", segMode: "auto"
 }});
 const cer = await extractXctRoiPhaseVolume("oi_ceramic_100", {{ roiMode: "full2x", segMode: "auto" }});
+const slI12Z52 = await fetchXctSlice("dls_i12_451", 52);
+const prevI12Z52 = segmentSlicePreview2D(slI12Z52.slice, slI12Z52.ny, slI12Z52.nx, slI12Z52.ds, {{
+  segMode: "auto", labelSliceU8: slI12Z52.labelSlice
+}});
 const slI12Z53 = await fetchXctSlice("dls_i12_451", 53);
 const prevI12Z53 = segmentSlicePreview2D(slI12Z53.slice, slI12Z53.ny, slI12Z53.nx, slI12Z53.ds, {{
   segMode: "auto", labelSliceU8: slI12Z53.labelSlice
@@ -273,6 +277,8 @@ const prevNmc = segmentSlicePreview2D(slNmc.slice, slNmc.ny, slNmc.nx, slNmc.ds,
 console.log(JSON.stringify({{
   i12: counts(i12.phase),
   i12Mode: i12.segModeUsed,
+  i12Z52WallSolid: prevI12Z52.phase2d[75 * 192 + 88],
+  i12Z52CoreSolid: prevI12Z52.phase2d[78 * 192 + 94],
   i12Z53CoreSolid: prevI12Z53.phase2d[68 * 192 + 90],
   nmc: counts(nmc.phase),
   gdl: counts(gdl.phase),
@@ -291,10 +297,12 @@ console.log(JSON.stringify({{
         )
         res = json.loads(proc.stdout.strip().splitlines()[-1])
 
-        # 1. DLS I12 451 kPa 3D Paganin phase retrieval (labels/phase): ~68.2% 2x pore, zero Fresnel notch on z=53!
+        # 1. DLS I12 451 kPa 3D Tubular Paganin + Top-Hat (labels/phase): ~64.7% 2x pore, razor-straight z=52 & z=53 walls!
         assert res["i12Mode"] == "curated_3d"
+        assert res["i12Z52WallSolid"] == 1
+        assert res["i12Z52CoreSolid"] == 1
         assert res["i12Z53CoreSolid"] == 1
-        assert 0.65 <= res["i12"]["pore"] <= 0.74
+        assert 0.62 <= res["i12"]["pore"] <= 0.72
         # 2. NMC cathode nano-CT 3D-TV Multi-Otsu: realistic pore (~31.5%), binder (~27.9%), active (~40.5%)
         assert 0.22 <= res["nmc"]["pore"] <= 0.40
         assert 0.16 <= res["nmc"]["binder"] <= 0.38
