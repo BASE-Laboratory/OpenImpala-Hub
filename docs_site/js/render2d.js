@@ -150,11 +150,14 @@ export function renderSimulatedSlice2D(canvas, run, {
   const phase2d = new Uint8Array(ph * pw);
   const phi2d = new Float32Array(ph * pw);
   const flux2d = new Float32Array(ph * pw);
+  const vm2d = run.mechanics?.vmMpa ? new Float32Array(ph * pw) : null;
   const sdf2d = run.sdf ? new Float32Array(ph * pw) : null;
   const sdfAct2d = run.sdfActive ? new Float32Array(ph * pw) : sdf2d;
 
-  let vmax = 1.5;
+  const isStressMode = layerMode === "stress" && Boolean(vm2d);
+  let vmax = isStressMode ? Math.max(0.5, run.mechanics.peakVonMisesMpa || 1.0) : 1.5;
   const fluxSample = [];
+
   for (let r = 0; r < ph; r++) {
     for (let col = 0; col < pw; col++) {
       let idx3;
@@ -167,9 +170,10 @@ export function renderSimulatedSlice2D(canvas, run, {
       phase2d[idx2] = p;
       phi2d[idx2] = run.phi[idx3];
       flux2d[idx2] = run.flux[idx3];
+      if (vm2d) vm2d[idx2] = run.mechanics.vmMpa[idx3];
       if (sdf2d) sdf2d[idx2] = run.sdf[idx3];
       if (run.sdfActive && sdfAct2d) sdfAct2d[idx2] = run.sdfActive[idx3];
-      const fv = layerMode === "flux" ? run.flux[idx3] : run.phi[idx3];
+      const fv = isStressMode ? vm2d[idx2] : (layerMode === "flux" ? run.flux[idx3] : run.phi[idx3]);
       field2d[idx2] = fv;
       if (layerMode === "flux" && p !== 1 && fv > 0) fluxSample.push(fv);
     }
@@ -179,11 +183,13 @@ export function renderSimulatedSlice2D(canvas, run, {
     vmax = Math.max(1.25, fluxSample[Math.min(fluxSample.length - 1, Math.floor(fluxSample.length * 0.992))]);
   }
 
-  // Extrapolate pore scalar field 2 cells into solid/blocking-binder so bilinear sampling at sdf = 0 has zero artificial 0-flux halo
+  // Extrapolate scalar field 2 cells across phase boundary so bilinear sampling at sdf = 0 has zero artificial 0-halo
   const extrapField = new Float32Array(field2d);
   const validMask = new Uint8Array(ph * pw);
   for (let i = 0; i < ph * pw; i++) {
-    validMask[i] = (phase2d[i] === 0 || (phase2d[i] === 2 && run.cbdDiffusivity > 0.01)) ? 1 : 0;
+    validMask[i] = isStressMode
+      ? (phase2d[i] > 0 ? 1 : 0)
+      : ((phase2d[i] === 0 || (phase2d[i] === 2 && run.cbdDiffusivity > 0.01)) ? 1 : 0);
   }
   for (let ring = 0; ring < 2; ring++) {
     const nextField = new Float32Array(extrapField);
@@ -227,7 +233,7 @@ export function renderSimulatedSlice2D(canvas, run, {
   const img = oc.createImageData(dw, dh);
   const data = img.data;
 
-  const cmapName = layerMode === "flux" ? "magma" : "viridis";
+  const cmapName = isStressMode ? "inferno" : (layerMode === "flux" ? "magma" : "viridis");
   const aaWidth = Math.max(0.13, (pw / Math.max(1, dw)) * 1.20);
   const useSubvoxelSdf = Boolean(smoothPores && sdf2d);
 
@@ -252,17 +258,17 @@ export function renderSimulatedSlice2D(canvas, run, {
       const i00 = r0 * pw + c0, i01 = r0 * pw + c1, i10 = r1 * pw + c0, i11 = r1 * pw + c1;
       const w00 = (1 - fy) * (1 - fx), w01 = (1 - fy) * fx, w10 = fy * (1 - fx), w11 = fy * fx;
 
+      const interpScalar = smoothPores
+        ? (extrapField[i00] * w00 + extrapField[i01] * w01 + extrapField[i10] * w10 + extrapField[i11] * w11)
+        : field2d[iNear];
+
       // 1. Open electrolyte pore base layer
-      let cr = 13, cg = 17, cb = 26;
-      if (layerMode !== "phase") {
-        const val = smoothPores
-          ? (extrapField[i00] * w00 + extrapField[i01] * w01 + extrapField[i10] * w10 + extrapField[i11] * w11)
-          : field2d[iNear];
-        const norm = layerMode === "flux" ? val / vmax : val;
+      let cr = 11, cg = 15, cb = 24;
+      if (layerMode !== "phase" && !isStressMode) {
+        const norm = layerMode === "flux" ? interpScalar / vmax : interpScalar;
         [cr, cg, cb] = cmapRGB(norm, cmapName);
       }
 
-      // Non-periodic synchrotron detector micro-speckle (zero diagonal stripes!)
       const hBits = Math.imul(px ^ Math.imul(py, 374761393), 668265263) >>> 0;
       const detNoise = (((hBits ^ (hBits >>> 13)) & 255) / 255.0 - 0.5) * 7.0;
 
@@ -270,41 +276,60 @@ export function renderSimulatedSlice2D(canvas, run, {
         const sTot = sdf2d[i00] * w00 + sdf2d[i01] * w01 + sdf2d[i10] * w10 + sdf2d[i11] * w11;
         const sAct = sdfAct2d[i00] * w00 + sdfAct2d[i01] * w01 + sdfAct2d[i10] * w10 + sdfAct2d[i11] * w11;
 
-        // 2. Smooth concave meniscus carbon-binder bridge (where sTot <= 0 before sAct <= 0)
-        if (run.sdfActive) {
+        if (isStressMode) {
+          // Map 3D SMS von Mises stress onto smooth SDF solid & binder geometry!
           const totAlpha = Math.max(0.0, Math.min(1.0, 0.5 - sTot / aaWidth));
           if (totAlpha > 0.004) {
-            const br = Math.max(24, Math.min(82, Math.round(44 + detNoise * 1.1)));
-            const bg = Math.max(125, Math.min(205, Math.round(168 + detNoise * 1.2)));
-            const bb = Math.max(175, Math.min(248, Math.round(224 + detNoise * 1.2)));
-            const blendBnd = (layerMode !== "phase" && run.cbdDiffusivity > 0.01) ? 0.45 * totAlpha : totAlpha;
-            cr = Math.round(cr * (1 - blendBnd) + br * blendBnd);
-            cg = Math.round(cg * (1 - blendBnd) + bg * blendBnd);
-            cb = Math.round(cb * (1 - blendBnd) + bb * blendBnd);
+            const sNorm = Math.min(1.0, Math.max(0.08, Math.pow(interpScalar / vmax, 0.85)));
+            const [mr, mg, mb] = cmapRGB(sNorm, "inferno");
+            const rim = Math.exp(-Math.pow((sAct + 0.14) / 0.24, 2)) * 22.0;
+            const sr = Math.min(255, Math.round(mr + rim));
+            const sg = Math.min(255, Math.round(mg + rim));
+            const sb = Math.min(255, Math.round(mb + rim));
+            cr = Math.round(cr * (1 - totAlpha) + sr * totAlpha);
+            cg = Math.round(cg * (1 - totAlpha) + sg * totAlpha);
+            cb = Math.round(cb * (1 - totAlpha) + sb * totAlpha);
           }
-        } else if (!run.sdfActive && pNear === 2) {
-          cr = 48; cg = 172; cb = 228;
-        }
+        } else {
+          // 2. Smooth concave binder bridge (where sTot <= 0 before sAct <= 0)
+          if (run.sdfActive) {
+            const totAlpha = Math.max(0.0, Math.min(1.0, 0.5 - sTot / aaWidth));
+            if (totAlpha > 0.004) {
+              const br = Math.max(24, Math.min(82, Math.round(44 + detNoise * 1.1)));
+              const bg = Math.max(125, Math.min(205, Math.round(168 + detNoise * 1.2)));
+              const bb = Math.max(175, Math.min(248, Math.round(224 + detNoise * 1.2)));
+              const blendBnd = (layerMode !== "phase" && run.cbdDiffusivity > 0.01) ? 0.45 * totAlpha : totAlpha;
+              cr = Math.round(cr * (1 - blendBnd) + br * blendBnd);
+              cg = Math.round(cg * (1 - blendBnd) + bg * blendBnd);
+              cb = Math.round(cb * (1 - blendBnd) + bb * blendBnd);
+            }
+          } else if (!run.sdfActive && pNear === 2) {
+            cr = 48; cg = 172; cb = 228;
+          }
 
-        // 3. Smooth primary active particle / carbon fibre (sAct <= 0) with Fresnel rim + grain-boundary seam
-        const actAlpha = Math.max(0.0, Math.min(1.0, 0.5 - sAct / aaWidth));
-        if (actAlpha > 0.004) {
-          const depth = Math.min(1.0, Math.max(0.0, -sAct / 1.50));
-          const fresnelRim = Math.exp(-Math.pow((sAct + 0.16) / 0.24, 2)) * 19.0;
-          // Darken inter-particle ceramic contact seams where sAct was clamped near -0.12 deep inside solid
-          const isContactSeam = (sTot < -0.55 && sAct > -0.26) ? -28.0 * Math.max(0.0, 1.0 - Math.abs(sAct + 0.14) / 0.14) : 0.0;
-          const baseLum = 174.0 + 22.0 * depth + fresnelRim + isContactSeam + detNoise;
-          const sr = Math.max(118, Math.min(244, Math.round(baseLum)));
-          const sg = Math.max(124, Math.min(248, Math.round(baseLum + 5)));
-          const sb = Math.max(132, Math.min(253, Math.round(baseLum + 11)));
-          cr = Math.round(cr * (1 - actAlpha) + sr * actAlpha);
-          cg = Math.round(cg * (1 - actAlpha) + sg * actAlpha);
-          cb = Math.round(cb * (1 - actAlpha) + sb * actAlpha);
+          // 3. Smooth primary active particle / carbon fibre (sAct <= 0)
+          const actAlpha = Math.max(0.0, Math.min(1.0, 0.5 - sAct / aaWidth));
+          if (actAlpha > 0.004) {
+            const depth = Math.min(1.0, Math.max(0.0, -sAct / 1.50));
+            const fresnelRim = Math.exp(-Math.pow((sAct + 0.16) / 0.24, 2)) * 19.0;
+            const isContactSeam = (sTot < -0.55 && sAct > -0.26) ? -28.0 * Math.max(0.0, 1.0 - Math.abs(sAct + 0.14) / 0.14) : 0.0;
+            const baseLum = 174.0 + 22.0 * depth + fresnelRim + isContactSeam + detNoise;
+            const sr = Math.max(118, Math.min(244, Math.round(baseLum)));
+            const sg = Math.max(124, Math.min(248, Math.round(baseLum + 5)));
+            const sb = Math.max(132, Math.min(253, Math.round(baseLum + 11)));
+            cr = Math.round(cr * (1 - actAlpha) + sr * actAlpha);
+            cg = Math.round(cg * (1 - actAlpha) + sg * actAlpha);
+            cb = Math.round(cb * (1 - actAlpha) + sb * actAlpha);
+          }
         }
       } else {
-        // Raw discrete FV cell mode (when Smooth contours & field is unchecked)
-        if (pNear === 1) { cr = 192; cg = 200; cb = 212; }
-        else if (pNear === 2) { cr = 52; cg = 176; cb = 232; }
+        if (isStressMode && pNear > 0) {
+          [cr, cg, cb] = cmapRGB(Math.pow(field2d[iNear] / vmax, 0.85), "inferno");
+        } else if (pNear === 1) {
+          cr = 192; cg = 200; cb = 212;
+        } else if (pNear === 2) {
+          cr = 52; cg = 176; cb = 232;
+        }
       }
 
       data[outOff] = cr;
@@ -321,7 +346,7 @@ export function renderSimulatedSlice2D(canvas, run, {
   c.strokeRect(dx, dy, dw, dh);
 
   const roi = run.zoomRoi;
-  if (showZoomRoi && roi && run.porosity < 0.98 && run.tau < 50 && run.genKind !== "parallel_channels") {
+  if (!isStressMode && showZoomRoi && roi && run.porosity < 0.98 && run.tau < 50 && run.genKind !== "parallel_channels") {
     let hit = false, rx0 = 0, ry0 = 0, rw = 0, rh = 0;
     if (planeMode === "xy" && sIdx >= roi.z0 && sIdx < roi.z1) {
       hit = true;
@@ -356,12 +381,15 @@ export function renderSimulatedSlice2D(canvas, run, {
     }
   }
 
-  // Adaptive Inlet / Outlet boundary labels so narrow Compare canvases never clip pills
   if (planeMode !== "xy") {
     const compact = dw < 290;
     c.font = compact ? "600 9.5px IBM Plex Mono, monospace" : "600 10px IBM Plex Mono, monospace";
-    const inTxt = compact ? "↓ Inlet (φ = 1)" : "↓ Inlet (Z = top, φ = 1)";
-    const outTxt = compact ? "↓ Outlet (φ = 0)" : "↓ Outlet (Z = 0, φ = 0)";
+    const inTxt = isStressMode
+      ? (compact ? "↓ Z load" : "↓ Z compression platen")
+      : (compact ? "↓ Inlet (φ = 1)" : "↓ Inlet (Z = top, φ = 1)");
+    const outTxt = isStressMode
+      ? (compact ? "↑ Roller Z=0" : "↑ Roller base (Z = 0)")
+      : (compact ? "↓ Outlet (φ = 0)" : "↓ Outlet (Z = 0, φ = 0)");
     const drawPill = (txt, py, maxWidthPx) => {
       const tw = Math.min(maxWidthPx, c.measureText(txt).width + 10);
       c.fillStyle = "rgba(5, 8, 14, 0.82)";
@@ -373,7 +401,6 @@ export function renderSimulatedSlice2D(canvas, run, {
       c.fillText(txt, dx + 11, py + 12);
     };
     drawPill(inTxt, dy + 6, dw - 12);
-    // Keep bottom outlet pill clear of bottom-right scale bar on compact panels
     drawPill(outTxt, dy + dh - 23, Math.max(96, dw - 96));
   }
 
@@ -382,18 +409,22 @@ export function renderSimulatedSlice2D(canvas, run, {
   const cbarX = dx + dw + 12;
   const cbarY = dy + 18;
   const cbarH = Math.max(90, dh - 32);
+  const cbarMax = (layerMode === "flux" || isStressMode) ? vmax : 1.0;
+  const cbarTitle = isStressMode
+    ? "σ_vM [MPa]"
+    : (layerMode === "flux" ? "|J/J₀|" : (layerMode === "phi" ? "φ [-]" : "Phase"));
   drawVerticalColorbar(
     c, cbarX, cbarY, 12, cbarH,
     cmapName,
     0.0,
-    layerMode === "flux" ? vmax : 1.0,
-    layerMode === "flux" ? "|J/J₀|" : (layerMode === "phi" ? "φ [-]" : "Phase"),
+    cbarMax,
+    cbarTitle,
     layerMode === "phase"
   );
 
   return {
     dx, dy, dw, dh, pw, ph, sIdx, planeMode, voxUm: run.voxUm,
-    phase2d, phi2d, flux2d
+    phase2d, phi2d, flux2d, vm2d
   };
 }
 

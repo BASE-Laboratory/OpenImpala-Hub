@@ -1,7 +1,8 @@
 /**
  * Web Worker entrypoint executing 3D microstructure generation, 3-axis finite-volume solves,
- * 26-connected solid conduction, specific surface area + 3D bottleneck ROI, and material-locked
- * electrochemistry off the main browser UI thread.
+ * 26-connected solid conduction, specific surface area + 3D bottleneck ROI, optional 3D `SMS`
+ * staggered MAC linear elasticity (`sms_solver.js`), and material-locked electrochemistry
+ * off the main browser UI thread.
  */
 
 import {
@@ -22,6 +23,18 @@ import {
   evaluateElectrochemistry,
   computePorousBedEstimates
 } from "./electrochem.js";
+import { evaluateSmsMechanics3D } from "./sms_solver.js";
+
+export function executeSmsOnlySync(job, onProgress = null) {
+  if (onProgress) onProgress("Solving 3D SMS staggered MAC elasticity...");
+  return evaluateSmsMechanics3D(job.phase, job.nz, job.ny, job.nx, {
+    voxUm: Number(job.voxUm) || 1.65,
+    materialClass: job.materialClass || "porous_medium",
+    clampingKpa: job.clampingKpa ?? null,
+    chemistryKey: job.chemistryKey || "nmc811_li_ion",
+    maxMechanicsSide: job.maxMechanicsSide || 24
+  });
+}
 
 export function executePipelineSync(job, onProgress = null) {
   const t0 = performance.now();
@@ -41,7 +54,7 @@ export function executePipelineSync(job, onProgress = null) {
         clampingKpa: job.clampingKpa ?? 195.0,
         fiberDiamUm: job.featureUm ?? 10.6,
         voxUm,
-        inPlaneBias: job.inPlaneBias ?? 0.22,
+        inPlaneBias: job.inPlaneBias ?? 0.23,
         binderFrac: job.binderFrac ?? 0.0,
         seed: job.seed ?? 42
       });
@@ -90,47 +103,58 @@ export function executePipelineSync(job, onProgress = null) {
     }
   }
 
-  if (onProgress) onProgress("Solving solid conduction & surface area...");
+  if (onProgress) onProgress("Evaluating solid conduction & surface area...");
   const solidRes = solveSolidBackbonePCG(phase, nz, ny, nx);
-  const { ssaInvUm, zoomRoi } = computeSpecificSurfaceAreaAndBottleneck(phase, resZ.flux, nz, ny, nx, voxUm);
-
-  const materialClass = job.materialClass || (
-    job.genKind === "felt" ? "felt"
-      : (job.genKind === "cathode" ? "cathode"
-        : (job.isNonElectrode ? "porous_medium" : "porous_medium"))
+  const { ssaInvUm, zoomRoi } = computeSpecificSurfaceAreaAndBottleneck(
+    phase, resZ.flux, nz, ny, nx, voxUm, cbdDiffusivity
   );
+
+  const materialClass = job.materialClass || (job.isNonElectrode ? "porous_medium" : "felt");
   const isNonElectrode = materialClass === "porous_medium";
 
+  let vrfb = null;
+  let echem = null;
+  let rCell = null;
   const bedEst = computePorousBedEstimates({
     porosity: resZ.porosity,
     dEffZ: resZ.dEff,
     ssaInvUm
   });
 
-  let vrfb = null;
-  let echem = null;
-  let rCell = 0.85;
-
   if (materialClass === "felt") {
     vrfb = evaluateVrfbFlowElectrode({
       porosity: resZ.porosity,
       dEffZ: resZ.dEff,
-      ssaInvUm,
       sigmaEffZ: solidRes.sigmaZ,
+      ssaInvUm,
       clampingKpa: job.clampingKpa ?? 195.0
     });
     rCell = vrfb.asrEffectiveOhmCm2;
   } else if (materialClass === "cathode") {
-    const chemKey = (job.chemistryKey === "lfp_high_rate") ? "lfp_high_rate" : "nmc811_li_ion";
     echem = evaluateElectrochemistry({
       porosity: resZ.porosity,
       dEffZ: resZ.dEff,
-      ssaInvUm,
       sigmaEffZ: solidRes.sigmaZ,
-      thicknessUm: 95.0,
-      chemistryKey: chemKey
+      ssaInvUm,
+      chemistryKey: job.chemistryKey || "nmc811_li_ion",
+      thicknessUm: job.thicknessUm || 95.0
     });
-    rCell = (echem.curves[2]?.etaIonicMv || 80) * 1e-2;
+    const c1 = echem.curves.find((c) => Math.abs(c.cRate - 1.0) < 0.05) || echem.curves[0];
+    rCell = c1
+      ? ((c1.etaIonicMv + c1.etaElectronicMv + c1.etaKineticMv + c1.etaConcentrationMv) / Math.max(0.1, c1.currentMaCm2))
+      : null;
+  }
+
+  let mechanics = null;
+  if (job.computeMechanics) {
+    if (onProgress) onProgress("Solving 3D SMS staggered MAC elasticity...");
+    mechanics = evaluateSmsMechanics3D(phase, nz, ny, nx, {
+      voxUm,
+      materialClass,
+      clampingKpa: job.clampingKpa ?? null,
+      chemistryKey: job.chemistryKey || "nmc811_li_ion",
+      maxMechanicsSide: job.maxMechanicsSide || 24
+    });
   }
 
   const isRectilinearPhantom = (
@@ -159,6 +183,7 @@ export function executePipelineSync(job, onProgress = null) {
     seed: job.seed ?? 42,
     nz, ny, nx, voxUm,
     clampingKpa: job.clampingKpa ?? null,
+    chemistryKey: job.chemistryKey || "nmc811_li_ion",
     cbdDiffusivity,
     isNonElectrode,
     porosity: resZ.porosity,
@@ -182,6 +207,7 @@ export function executePipelineSync(job, onProgress = null) {
     permDarcy: bedEst.permDarcy,
     vrfb,
     echem,
+    mechanics,
     cLim: echem ? echem.limitingCRate : null,
     rCell,
     solveMs,
@@ -197,8 +223,16 @@ export function executePipelineSync(job, onProgress = null) {
 
 if (typeof self !== "undefined" && typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope) {
   self.onmessage = (ev) => {
-    const { reqId, job } = ev.data || {};
+    const { reqId, smsOnly, job } = ev.data || {};
     try {
+      if (smsOnly) {
+        const mechanics = executeSmsOnlySync(job, (stage) => {
+          self.postMessage({ reqId, type: "progress", stage });
+        });
+        const transfer = mechanics.vmMpa?.buffer ? [mechanics.vmMpa.buffer] : [];
+        self.postMessage({ reqId, type: "done", result: mechanics }, transfer);
+        return;
+      }
       const result = executePipelineSync(job, (stage) => {
         self.postMessage({ reqId, type: "progress", stage });
       });
@@ -211,6 +245,7 @@ if (typeof self !== "undefined" && typeof WorkerGlobalScope !== "undefined" && s
       ];
       if (result.sdf?.buffer) transfer.push(result.sdf.buffer);
       if (result.sdfActive?.buffer && result.sdfActive.buffer !== result.sdf?.buffer) transfer.push(result.sdfActive.buffer);
+      if (result.mechanics?.vmMpa?.buffer) transfer.push(result.mechanics.vmMpa.buffer);
       self.postMessage({ reqId, type: "done", result }, transfer);
     } catch (err) {
       self.postMessage({ reqId, type: "error", message: err?.message || String(err) });

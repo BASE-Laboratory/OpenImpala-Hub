@@ -147,9 +147,37 @@ export function buildPythonReproduceScript(run) {
     ].join("\n");
   }
 
+  const eBulkGpa = run.materialClass === "felt" ? 18.0 : (run.chemistryKey === "lfp_high_rate" ? 115.0 : 140.0);
+  const smsSolidPhases = run.cbdFrac > 0.002 ? "(1, 2)" : "(1,)";
+  const smsBlock = [
+    `# 4. Optional 3D Structural Mechanics (SMS staggered MAC finite-volume linear elasticity)`,
+    `if importlib.util.find_spec("sms") is not None:`,
+    `    import sms`,
+    `    # Coarsen > 24^3 subvolumes for fast interactive SOR demo; remove [::stride] on MPI/HPC`,
+    `    stride = max(1, (max(vol.shape) + 23) // 24)`,
+    `    arr_sms = np.asarray(vol.data)[::stride, ::stride, ::stride]`,
+    `    vol_sms = bc.Volume.from_array(arr_sms, voxel_size_um=${voxUm} * stride)`,
+    `    if np.any(np.isin(arr_sms, ${smsSolidPhases})):`,
+    `        e_eff_pa, sms_res = sms.effective_modulus(`,
+    `            vol_sms,`,
+    `            direction="z",`,
+    `            youngs_modulus=${eBulkGpa}e9,`,
+    `            poisson_ratio=0.28,`,
+    `            applied_strain=-1.0e-3,`,
+    `            solid_phase=${smsSolidPhases},`,
+    `            void_contrast=1.0e-4,`,
+    `            rtol=1.0e-3,`,
+    `            max_iter=350,`,
+    `            check_converged=False,`,
+    `        )`,
+    `        vm_mpa = np.max(sms_res.vm_stress) * 1.0e-6`,
+    `        print(f"SMS 3D elasticity: E_eff,Z/E_0 = {e_eff_pa / ${eBulkGpa}e9:.4f}, peak von Mises = {vm_mpa:.2f} MPa")`
+  ].join("\n");
+
   return [
     `"""${headerNote}"""`,
     `# pip install "openimpala>=5.2.0" "git+https://github.com/BASE-Laboratory/basecoat.git@v0.3.0"`,
+    `import importlib.util`,
     `from pathlib import Path`,
     `import numpy as np`,
     `import basecoat as bc`,
@@ -171,7 +199,9 @@ export function buildPythonReproduceScript(run) {
     `            print(f"Axis {ax.upper()}: tortuosity factor tau = {r.tortuosity:.4f}, D_eff/D_0 = {r.effective_diffusivity:.4f}")`,
     `    print(f"Specific surface area = {ssa.ssa:.3e} m^-1")`,
     ``,
-    downstreamBlock
+    downstreamBlock,
+    ``,
+    smsBlock
   ].join("\n");
 }
 
@@ -185,7 +215,7 @@ export function buildBpxJson(run) {
   return JSON.stringify({
     Header: {
       BPX: 1.0,
-      Title: `OpenImpala Hub 0.6.0 · OpenImpala 5.2.0 — ${run.label}`,
+      Title: `OpenImpala Hub 0.6.2 · OpenImpala 5.2.0 — ${run.label}`,
       Model: "DFN",
       Provenance: run.provenance
     },
@@ -213,7 +243,7 @@ export function buildBpxJson(run) {
 
 export function buildTransportMetricsJson(run) {
   const payload = {
-    schema: "openimpala_hub.transport_summary.v0.6.0",
+    schema: "openimpala_hub.transport_summary.v0.6.2",
     openimpala_version: "5.2.0",
     label: run.label,
     material_class: run.materialClass,
@@ -235,6 +265,17 @@ export function buildTransportMetricsJson(run) {
       permeability_um2: Number((run.permUm2 || 0).toFixed(3))
     }
   };
+  if (run.mechanics) {
+    payload.structural_mechanics_sms = {
+      sms_version: run.mechanics.smsVersion,
+      solve_grid_zyx: run.mechanics.solveGrid,
+      relative_stiffness_z: Number(run.mechanics.relativeStiffness.toFixed(6)),
+      effective_modulus_gpa: run.materialClass === "felt" ? null : Number(run.mechanics.effectiveModulusGpa.toFixed(4)),
+      mean_von_mises_mpa: Number(run.mechanics.meanVonMisesMpa.toFixed(4)),
+      peak_von_mises_mpa: Number(run.mechanics.peakVonMisesMpa.toFixed(4)),
+      stress_concentration_factor: Number(run.mechanics.stressConcentration.toFixed(3))
+    };
+  }
   if (run.vrfb) {
     payload.vrfb_flow_electrode = {
       clamping_pressure_kpa: run.clampingKpa,

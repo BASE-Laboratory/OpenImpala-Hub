@@ -104,6 +104,83 @@ console.log(JSON.stringify(runs));
     assert par["tauX"] > 50.0
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js required for JS SMS solver verification")
+def test_sms_js_staggered_mac_analytical_and_fortran_parity() -> None:
+    """Verify `docs_site/js/sms_solver.js` matches analytical parallel columns and compiled Fortran `sms`."""
+    node_sms = """
+import { generateValidationPhantom3D } from "./docs_site/js/generators.js";
+import { coarsenPhaseForSms, solveSmsUnconfinedCore, evaluateSmsMechanics3D } from "./docs_site/js/sms_solver.js";
+import { executePipelineSync } from "./docs_site/js/worker_engine.js";
+
+// 1. Exact analytical check: 50% parallel vertical Z columns -> E_eff,Z / E_0 = 0.500
+const parPhase = generateValidationPhantom3D({ kind: "parallel_channels", nz: 16, ny: 16, nx: 16 });
+const parMech = evaluateSmsMechanics3D(parPhase, 16, 16, 16, {
+  voxUm: 1.0, materialClass: "porous_medium", maxMechanicsSide: 16
+});
+
+// 2. 3D felt & cathode pipeline checks + raw 16^3 phase export for Fortran comparison
+const felt = executePipelineSync({
+  genKind: "felt", materialClass: "felt", nz: 48, ny: 48, nx: 48,
+  voxUm: 1.30, clampingKpa: 195, featureUm: 10.6, seed: 42, computeMechanics: true
+});
+const cat16 = executePipelineSync({
+  genKind: "cathode", materialClass: "cathode", nz: 16, ny: 16, nx: 16,
+  voxUm: 2.5, porosity: 0.35, binderFrac: 0.0, featureUm: 10.0, seed: 108, solveAllAxes: false
+});
+const binPhase = Uint8Array.from(cat16.phase, (v) => (v > 0 ? 1 : 0));
+const coarse16 = coarsenPhaseForSms(binPhase, 16, 16, 16, { maxSide: 16 });
+const core16 = solveSmsUnconfinedCore(coarse16.fSolidXYZ, 16, 16, 16, {
+  dx: 2.5e-6, youngsModulus: 140e9, poissonRatio: 0.28, appliedStrain: -1.0e-3,
+  voidContrast: 1.0e-4, rtol: 1.0e-4, maxIter: 400
+});
+
+console.log(JSON.stringify({
+  parRel: parMech.relativeStiffness,
+  feltAppliedMpa: felt.mechanics.appliedLoadMpa,
+  feltPeakMpa: felt.mechanics.peakVonMisesMpa,
+  jsEeffPa: core16.eEffPa,
+  phaseList: Array.from(binPhase)
+}));
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_sms],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    res = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    # Parallel Z columns (50% solid) must give E_eff,Z / E_0 == 0.50 within 1%
+    assert abs(res["parRel"] - 0.50) < 0.01
+    # VRFB felt at 195 kPa scales stress to 0.195 MPa clamping load (MPa range, never GPa)
+    assert abs(res["feltAppliedMpa"] - 0.195) < 1e-6
+    assert 0.2 < res["feltPeakMpa"] < 50.0
+
+    # When compiled Fortran `sms` is installed in the test environment, verify < 1% parity!
+    try:
+        import sms
+    except ImportError:
+        return
+
+    phase_zyx = np.asarray(res["phaseList"], dtype=np.int32).reshape((16, 16, 16))
+    vol_16 = bc.Volume.from_array(phase_zyx, voxel_size_um=2.5)
+    e_eff_pa, _ = sms.effective_modulus(
+        vol_16,
+        direction="z",
+        youngs_modulus=140.0e9,
+        poisson_ratio=0.28,
+        applied_strain=-1.0e-3,
+        solid_phase=(1,),
+        void_contrast=1.0e-4,
+        rtol=1.0e-4,
+        max_iter=400,
+        check_converged=False,
+    )
+    rel_diff_e = abs(res["jsEeffPa"] - float(e_eff_pa)) / max(float(e_eff_pa), 1.0)
+    assert rel_diff_e < 0.01, f"JS vs Fortran SMS E_eff mismatch: {res['jsEeffPa']} vs {e_eff_pa}"
+
+
 def test_banned_glossary_and_broken_api_strings_absent() -> None:
     """Enforce v0.6.0 Language Glossary and ban deprecated URLs / broken API names across UI source."""
     banned_substrings = [
