@@ -5,21 +5,21 @@
                 "kind": "space",
                 "name": "z",
                 "offset": 0.0,
-                "scale": 3.2,
+                "scale": 1.3,
                 "unit": "um"
             },
             {
                 "kind": "space",
                 "name": "y",
                 "offset": 0.0,
-                "scale": 3.2,
+                "scale": 1.3,
                 "unit": "um"
             },
             {
                 "kind": "space",
                 "name": "x",
                 "offset": 0.0,
-                "scale": 3.2,
+                "scale": 1.3,
                 "unit": "um"
             }
         ],
@@ -27,22 +27,22 @@
             {
                 "kind": "space",
                 "name": "z",
-                "offset": 1.6,
-                "scale": 6.4,
+                "offset": 0.65,
+                "scale": 2.6,
                 "unit": "um"
             },
             {
                 "kind": "space",
                 "name": "y",
-                "offset": 1.6,
-                "scale": 6.4,
+                "offset": 0.65,
+                "scale": 2.6,
                 "unit": "um"
             },
             {
                 "kind": "space",
                 "name": "x",
-                "offset": 1.6,
-                "scale": 6.4,
+                "offset": 0.65,
+                "scale": 2.6,
                 "unit": "um"
             }
         ]
@@ -53,10 +53,10 @@
         "beamline": "DLS_I12",
         "clamping_kpa": 451.0,
         "data_origin": "benchmark_xct",
-        "git_sha": "74224f3795eb",
-        "porosity": 0.7505,
-        "ring_r2": 0.0335,
-        "written_at_utc": "2026-12-01T23:13:59.183439+00:00"
+        "git_sha": "93a1b2d73dfd",
+        "porosity": 0.6205,
+        "ring_r2": 0.0338,
+        "written_at_utc": "2026-12-02T08:19:40.269361+00:00"
     },
     "image-label": {
         "colors": [
@@ -118,9 +118,9 @@
                     "coordinateTransformations": [
                         {
                             "scale": [
-                                3.2,
-                                3.2,
-                                3.2
+                                1.3,
+                                1.3,
+                                1.3
                             ],
                             "type": "scale"
                         }
@@ -131,17 +131,17 @@
                     "coordinateTransformations": [
                         {
                             "scale": [
-                                6.4,
-                                6.4,
-                                6.4
+                                2.6,
+                                2.6,
+                                2.6
                             ],
                             "type": "scale"
                         },
                         {
                             "translation": [
-                                1.6,
-                                1.6,
-                                1.6
+                                0.65,
+                                0.65,
+                                0.65
                             ],
                             "type": "translation"
                         }
@@ -149,7 +149,7 @@
                     "path": "1"
                 }
             ],
-            "name": "dls_i12_felt_451kpa",
+            "name": "dls_i12_451kpa_phase",
             "type": "block_mode",
             "version": "0.4"
         }

@@ -409,8 +409,8 @@ def _build_plain_results_rows(run: ExecutedRun) -> list[html.Tr]:
             conn_str,
         ),
         _result_row(
-            "Pathway tortuosity (τ)",
-            "Detour factor for ions through thickness (1.0 = straight)",
+            "Tortuosity factor (τ_Z)",
+            "τ_Z = ε / (D_eff,Z / D_0) · pore shape resistance (1.0 = straight)",
             tau_str,
         ),
         _result_row(
@@ -419,7 +419,7 @@ def _build_plain_results_rows(run: ExecutedRun) -> list[html.Tr]:
             deff_str,
         ),
         _result_row(
-            "Solid electrical wiring",
+            "Solid conductivity ratio",
             "Relative electron conduction through solid network",
             sig_str,
         ),
@@ -1685,8 +1685,8 @@ def register_callbacks(app: Dash, registry: RunRegistry) -> None:
                             f"{rl.summary.porosity * 100:.1f}% -> {rr.summary.porosity * 100:.1f}%",
                         ),
                         _result_row(
-                            "Pathway tortuosity comparison",
-                            "Through-plane detour factor",
+                            "Tortuosity factor comparison",
+                            "Through-plane tortuosity factor (τ_Z = ε / D_eff,Z)",
                             f"{tau_l:.3f} -> {tau_r:.3f}",
                         ),
                     ]

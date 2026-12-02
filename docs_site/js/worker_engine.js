@@ -1,15 +1,14 @@
 /**
- * Web Worker entrypoint executing 3D microstructure generation, 3-axis sparse PCG solves,
- * 26-connected solid conduction, Cauchy SSA + 3D Bottleneck ROI, and coupled electrochemistry
- * off the main browser UI thread.
+ * Web Worker entrypoint executing 3D microstructure generation, 3-axis finite-volume solves,
+ * 26-connected solid conduction, specific surface area + 3D bottleneck ROI, and material-locked
+ * electrochemistry off the main browser UI thread.
  */
 
 import {
   generateCarbonFelt3D,
   generateCalenderedCathode3D,
   generateBicontinuousSpinodal3D,
-  generateValidationPhantom3D,
-  strainFromClampingKpa
+  generateValidationPhantom3D
 } from "./generators.js";
 import {
   poolPhase2x,
@@ -18,30 +17,31 @@ import {
   computeSpecificSurfaceAreaAndBottleneck
 } from "./pcg_solver.js";
 import {
+  evaluateVrfbFlowElectrode,
   evaluateElectrochemistry,
-  computePorousBedEstimates,
-  computeCellResistance
+  computePorousBedEstimates
 } from "./electrochem.js";
 
 export function executePipelineSync(job, onProgress = null) {
   const t0 = performance.now();
   let { phase, nz, ny, nx } = job;
-  const voxUm = Number(job.voxUm) || 1.6;
-  const defaultCbdD = job.genKind === "cathode" ? 0.18 : 0.0;
-  const cbdDiffusivity = Number(job.cbdDiffusivity ?? defaultCbdD);
+  const voxUm = Number(job.voxUm) || 1.30;
+  // Default binder electrolyte diffusivity = 0.0 so tau = eps_pore / (D_eff/D_0) holds identically
+  // and agrees 1-for-1 with standard `openimpala.tortuosity_all(vol, phase=0)`.
+  const cbdDiffusivity = Number(job.cbdDiffusivity ?? 0.0);
 
   if (!phase) {
-    if (onProgress) onProgress("Synthesising 3D SDF microstructure...");
+    if (onProgress) onProgress("Generating 3D microstructure...");
     const gen = job.genKind || "felt";
     if (gen === "felt") {
       phase = generateCarbonFelt3D({
         nz, ny, nx,
-        basePorosity: job.porosity ?? 0.86,
-        clampingKpa: job.clampingKpa ?? 180.0,
-        fiberDiamUm: job.featureUm ?? 9.6,
+        basePorosity: job.porosity ?? 0.892,
+        clampingKpa: job.clampingKpa ?? 195.0,
+        fiberDiamUm: job.featureUm ?? 10.6,
         voxUm,
-        inPlaneBias: job.inPlaneBias ?? 0.20,
-        binderFrac: job.binderFrac ?? 0.045,
+        inPlaneBias: job.inPlaneBias ?? 0.22,
+        binderFrac: job.binderFrac ?? 0.0,
         seed: job.seed ?? 42
       });
     } else if (gen === "cathode") {
@@ -49,7 +49,7 @@ export function executePipelineSync(job, onProgress = null) {
         nz, ny, nx,
         porosity: job.porosity ?? 0.35,
         binderFrac: job.binderFrac ?? 0.12,
-        d50Um: job.featureUm ?? 10.5,
+        d50Um: job.featureUm ?? 10.0,
         voxUm,
         calenderStrain: job.calenderStrain ?? 0.12,
         seed: job.seed ?? 108
@@ -68,7 +68,7 @@ export function executePipelineSync(job, onProgress = null) {
       phase = generateValidationPhantom3D({
         kind: gen,
         nz, ny, nx,
-        porosity: job.porosity ?? 0.68
+        porosity: job.porosity ?? 0.50
       });
     }
   }
@@ -79,7 +79,7 @@ export function executePipelineSync(job, onProgress = null) {
   let resX = resZ, resY = resZ;
   if (job.solveAllAxes !== false) {
     if (onProgress) onProgress("Solving X & Y directional anisotropy...");
-    if (nz >= 64 && ny >= 64 && nx >= 64 && (nz % 2 === 0) && (ny % 2 === 0) && (nx % 2 === 0)) {
+    if (nz > 80 && ny > 80 && nx > 80 && (nz % 2 === 0) && (ny % 2 === 0) && (nx % 2 === 0)) {
       const p2 = poolPhase2x(phase, nz, ny, nx);
       resX = solveAxisLaplacePCG(p2.phase, p2.nz, p2.ny, p2.nx, "x", { cbdDiffusivity, wantFields: false });
       resY = solveAxisLaplacePCG(p2.phase, p2.nz, p2.ny, p2.nx, "y", { cbdDiffusivity, wantFields: false });
@@ -89,38 +89,48 @@ export function executePipelineSync(job, onProgress = null) {
     }
   }
 
-  if (onProgress) onProgress("Solving 26-connected solid backbone & bottlenecks...");
+  if (onProgress) onProgress("Solving solid conduction & surface area...");
   const solidRes = solveSolidBackbonePCG(phase, nz, ny, nx);
   const { ssaInvUm, zoomRoi } = computeSpecificSurfaceAreaAndBottleneck(phase, resZ.flux, nz, ny, nx, voxUm);
 
-  const isNonElectrode = Boolean(job.isNonElectrode);
-  const chemKey = job.chemistryKey || (job.genKind === "felt" ? "vanadium_flow_felt" : "nmc811_li_ion");
-  const slabThickUm = nz * voxUm;
-  const echem = evaluateElectrochemistry({
-    porosity: resZ.porosity,
-    dEffZ: resZ.dEff,
-    ssaInvUm,
-    sigmaEffZ: solidRes.sigmaZ,
-    thicknessUm: slabThickUm,
-    chemistryKey: chemKey
-  });
+  const materialClass = job.materialClass || (
+    job.genKind === "felt" ? "felt"
+      : (job.genKind === "cathode" ? "cathode"
+        : (job.isNonElectrode ? "porous_medium" : "porous_medium"))
+  );
+  const isNonElectrode = materialClass === "porous_medium";
 
-  const solidYoungs = job.genKind === "felt" ? 18.0 : 95.0;
   const bedEst = computePorousBedEstimates({
     porosity: resZ.porosity,
     dEffZ: resZ.dEff,
-    ssaInvUm,
-    solidYoungsGpa: solidYoungs
+    ssaInvUm
   });
 
-  const strain = job.clampingKpa !== undefined ? strainFromClampingKpa(job.clampingKpa) : 0.0;
-  const thicknessRatio = Math.max(0.30, 1.0 - strain);
-  const rCell = computeCellResistance({
-    dEffZ: resZ.dEff,
-    sigmaEffZ: solidRes.sigmaZ,
-    ssaInvUm,
-    thicknessRatio
-  });
+  let vrfb = null;
+  let echem = null;
+  let rCell = 0.85;
+
+  if (materialClass === "felt") {
+    vrfb = evaluateVrfbFlowElectrode({
+      porosity: resZ.porosity,
+      dEffZ: resZ.dEff,
+      ssaInvUm,
+      sigmaEffZ: solidRes.sigmaZ,
+      clampingKpa: job.clampingKpa ?? 195.0
+    });
+    rCell = vrfb.asrEffectiveOhmCm2;
+  } else if (materialClass === "cathode") {
+    const chemKey = (job.chemistryKey === "lfp_high_rate") ? "lfp_high_rate" : "nmc811_li_ion";
+    echem = evaluateElectrochemistry({
+      porosity: resZ.porosity,
+      dEffZ: resZ.dEff,
+      ssaInvUm,
+      sigmaEffZ: solidRes.sigmaZ,
+      thicknessUm: 95.0,
+      chemistryKey: chemKey
+    });
+    rCell = (echem.curves[2]?.etaIonicMv || 80) * 1e-2;
+  }
 
   const tauXY = 0.5 * (resX.tau + resY.tau);
   const anisotropyRatio = (resZ.tau < 50 && tauXY < 50 && tauXY > 1e-6) ? (resZ.tau / tauXY) : 1.0;
@@ -130,7 +140,12 @@ export function executePipelineSync(job, onProgress = null) {
     id: job.id || `run_${Date.now().toString(36)}`,
     label: job.label || "3D Microstructure",
     provenance: job.provenance || "synthetic",
+    materialClass,
     genKind: job.genKind || "custom",
+    xctKey: job.xctKey || null,
+    roiBounds: job.roiBounds || null,
+    featureUm: job.featureUm ?? null,
+    seed: job.seed ?? 42,
     nz, ny, nx, voxUm,
     clampingKpa: job.clampingKpa ?? null,
     cbdDiffusivity,
@@ -152,11 +167,11 @@ export function executePipelineSync(job, onProgress = null) {
     solidBridged: solidRes.bridged,
     ssaInvUm,
     zoomRoi,
-    eGpa: bedEst.eGpa,
-    permUm2: bedEst.permUm2,
+    permUm2: vrfb ? vrfb.permUm2 : bedEst.permUm2,
     permDarcy: bedEst.permDarcy,
+    vrfb,
     echem,
-    cLim: echem.limitingCRate,
+    cLim: echem ? echem.limitingCRate : null,
     rCell,
     solveMs,
     phase,

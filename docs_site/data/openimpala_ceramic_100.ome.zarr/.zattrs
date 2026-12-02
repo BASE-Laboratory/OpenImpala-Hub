@@ -51,11 +51,11 @@
     "basecoat_provenance": {
         "basecoat_version": "0.3.0",
         "data_origin": "benchmark_xct",
-        "dataset": "openimpala.datasets.two_phase_cubic",
-        "git_sha": "74224f3795eb",
+        "dataset": "openimpala.datasets.two_phase_stack",
+        "git_sha": "93a1b2d73dfd",
         "porosity": 0.3983,
         "source_file": "SampleData_2Phase_stack_3d_1bit.tif",
-        "written_at_utc": "2026-12-01T23:16:23.064200+00:00"
+        "written_at_utc": "2026-12-02T08:19:39.045310+00:00"
     },
     "multiscales": [
         {

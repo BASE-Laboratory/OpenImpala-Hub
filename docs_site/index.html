@@ -16,13 +16,16 @@
       --popover-bg: #FDF0E5;
       --viewport-bg: #07090E;
       --ink-primary: #2F3E46;
-      --ink-muted: rgba(47, 62, 70, 0.74);
+      --ink-muted: rgba(47, 62, 70, 0.76);
       --rule-strong: #2F3E46;
       --rule-soft: rgba(47, 62, 70, 0.22);
       --accent: #0035F5;
       --cta-bg: #0035F5;
       --cta-fg: #FFFFFF;
       --cursor-red: #D90429;
+      --warn-bg: rgba(245, 158, 11, 0.16);
+      --warn-border: #B45309;
+      --pass-bg: #059669;
     }
     html[data-theme="dark"] {
       --bg-canvas: #222222;
@@ -38,6 +41,9 @@
       --cta-bg: #0035F5;
       --cta-fg: #FFFFFF;
       --cursor-red: #FF4D6D;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --warn-border: #F59E0B;
+      --pass-bg: #059669;
     }
     *, *::before, *::after { box-sizing: border-box; }
     html, body {
@@ -50,31 +56,32 @@
     .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
     .hub-shell { min-height: 100vh; display: flex; flex-direction: column; }
     .hub-topbar {
-      min-height: 60px; padding: 8px 32px;
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px;
+      min-height: 58px; padding: 8px 24px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
       border-bottom: 1px solid var(--rule-soft);
     }
     .hub-brand {
-      display: inline-flex; align-items: center; gap: 12px;
+      display: inline-flex; align-items: center; gap: 10px;
       text-decoration: none; color: var(--accent);
-      font-weight: 600; letter-spacing: 0.10em; font-size: 14px; text-transform: uppercase;
+      font-weight: 600; letter-spacing: 0.08em; font-size: 13px; text-transform: uppercase;
     }
-    .hub-brand img { height: 34px; width: auto; display: block; }
+    .hub-brand img { height: 32px; width: auto; display: block; }
     html[data-theme="dark"] .hub-brand img { filter: brightness(0) invert(0.90); }
-    .hub-nav { display: flex; flex-wrap: wrap; gap: 20px; }
+    .hub-nav { display: flex; flex-wrap: wrap; gap: 14px; }
     .nav-tab {
       background: transparent; border: none; border-bottom: 2px solid transparent;
-      padding: 6px 2px; color: var(--ink-primary); opacity: 0.78;
-      font-family: "Montserrat", sans-serif; font-size: 12px; font-weight: 500;
-      letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer;
+      padding: 6px 1px; color: var(--ink-primary); opacity: 0.78;
+      font-family: "Montserrat", sans-serif; font-size: 11.5px; font-weight: 500;
+      letter-spacing: 0.05em; text-transform: uppercase; cursor: pointer; white-space: nowrap;
     }
     .nav-tab:hover { opacity: 1; }
     .nav-tab.active { color: var(--accent); opacity: 1; font-weight: 700; border-bottom-color: var(--accent); }
     .hub-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .btn {
       font-family: "Montserrat", sans-serif; font-size: 11.5px; font-weight: 600;
-      padding: 7px 12px; border: 1.5px solid var(--rule-strong); border-radius: 0;
-      background: transparent; color: var(--ink-primary); cursor: pointer;
+      padding: 7px 11px; border: 1.5px solid var(--rule-strong); border-radius: 0;
+      background: transparent; color: var(--ink-primary); cursor: pointer; text-decoration: none;
+      display: inline-flex; align-items: center; justify-content: center;
     }
     .btn:hover:not([disabled]) { background: var(--bg-elevated); }
     .btn[disabled] { opacity: 0.65; cursor: progress; }
@@ -87,7 +94,7 @@
       width: 100%; padding: 8px 12px; margin-top: 7px;
       background: var(--well-bg); color: var(--ink-primary);
     }
-    .btn-subtle { border: none; color: var(--ink-muted); font-size: 11.5px; }
+    .btn-subtle { border: none; color: var(--ink-muted); font-size: 11.5px; padding: 6px 8px; }
     .hub-intro-bar {
       padding: 8px 32px; border-bottom: 1px solid var(--rule-soft); background: var(--bg-elevated);
       display: flex; align-items: center; justify-content: space-between; gap: 14px; font-size: 12px;
@@ -101,30 +108,30 @@
       width: 22px; height: 22px; line-height: 1; font-size: 14px; cursor: pointer;
     }
     .hub-stage {
-      flex: 1; padding: 18px 32px 26px;
-      display: grid; grid-template-columns: 308px minmax(0, 1fr); gap: 28px; align-items: start;
+      flex: 1; padding: 18px 32px 24px;
+      display: grid; grid-template-columns: 312px minmax(0, 1fr); gap: 28px; align-items: start;
     }
     .pane-slices-grid {
-      display: grid; grid-template-columns: minmax(0, 1fr) 396px; gap: 26px; align-items: start;
+      display: grid; grid-template-columns: minmax(0, 1fr) 402px; gap: 26px; align-items: start;
     }
-    @media (max-width: 1220px) {
+    @media (max-width: 1240px) {
       .pane-slices-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 880px) {
       .hub-topbar { padding: 8px 14px; }
       .hub-intro-bar { padding: 8px 14px; flex-wrap: wrap; }
-      .hub-stage { padding: 14px 16px 24px; grid-template-columns: 1fr; }
+      .hub-stage { padding: 14px 16px 22px; grid-template-columns: 1fr; }
       .hub-nav { width: 100%; order: 3; gap: 12px; padding-top: 4px; border-top: 1px solid var(--rule-soft); }
     }
     .sec-heading {
-      font-family: "Raleway", sans-serif; font-weight: 700; font-size: 15.5px;
+      font-family: "Raleway", sans-serif; font-weight: 700; font-size: 15px;
       border-top: 1px solid var(--rule-soft); border-bottom: 1.5px solid var(--rule-strong);
       padding: 6px 0; margin-bottom: 11px;
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
     .source-bar {
       display: grid; grid-template-columns: 1fr 1fr 1fr;
-      border: 1.5px solid var(--rule-strong); background: var(--well-bg); margin-bottom: 13px;
+      border: 1.5px solid var(--rule-strong); background: var(--well-bg); margin-bottom: 12px;
     }
     .source-btn {
       border: none; border-right: 1px solid var(--rule-strong); background: transparent;
@@ -147,6 +154,20 @@
       border: 1px solid var(--rule-strong); background: var(--well-bg); color: var(--ink-primary); cursor: pointer;
     }
     .kpa-pill:hover { background: var(--bg-elevated); }
+    .cal-box {
+      padding: 7px 9px; margin-bottom: 11px; background: var(--well-bg);
+      border-left: 3px solid var(--accent); font-size: 11px; line-height: 1.4;
+    }
+    .cal-box strong { display: block; font-size: 11px; margin-bottom: 2px; }
+    .rev-warn {
+      padding: 7px 9px; margin-bottom: 10px; background: var(--warn-bg);
+      border-left: 3px solid var(--warn-border); font-size: 11px; line-height: 1.38;
+    }
+    .adv-details {
+      margin: 8px 0 11px; padding: 7px 9px; background: var(--bg-elevated);
+      border: 1px solid var(--rule-soft); font-size: 11.5px;
+    }
+    .adv-details summary { cursor: pointer; font-weight: 600; user-select: none; }
     .scale-note { font-size: 11px; color: var(--ink-muted); line-height: 1.42; margin: 2px 0 10px; }
     .seg-group {
       display: inline-flex; border: 1px solid var(--rule-strong); background: var(--well-bg);
@@ -179,9 +200,15 @@
     }
     .results-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 12px; }
     .results-table tr { border-bottom: 1px solid var(--rule-soft); }
-    .results-table td { padding: 5px 2px; vertical-align: top; }
-    .metric-name { font-weight: 600; }
-    .metric-hint { display: block; font-size: 10.5px; color: var(--ink-muted); margin-top: 1px; }
+    .results-table td { padding: 5.5px 2px; vertical-align: top; }
+    .metric-name { font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+    .info-dot {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 14px; height: 14px; border: 1px solid var(--rule-soft); border-radius: 50%;
+      font-family: "IBM Plex Mono", monospace; font-size: 9.5px; font-weight: 600;
+      color: var(--ink-muted); cursor: help;
+    }
+    .metric-hint { display: block; font-size: 10.5px; color: var(--ink-muted); margin-top: 1px; line-height: 1.35; }
     .metric-val { text-align: right; font-family: "IBM Plex Mono", monospace; font-weight: 600; color: var(--accent); white-space: nowrap; }
     .chart-box { background: var(--well-bg); border: 1px solid var(--rule-soft); padding: 8px 10px; margin-bottom: 12px; }
     .chart-box canvas { width: 100%; display: block; }
@@ -199,53 +226,68 @@
       font-family: "IBM Plex Mono", monospace; font-size: 11px; padding: 6px 8px;
       background: var(--bg-elevated); border-left: 3px solid var(--accent);
     }
-    .guide-result a { color: var(--accent); font-weight: 600; }
-    .badge { font-family: "IBM Plex Mono", monospace; font-size: 10px; font-weight: 600; padding: 2px 6px; border: 1px solid var(--rule-strong); }
-    .badge-done { background: #0035F5; color: #FFFFFF; border-color: #0035F5; }
+    .badge { font-family: "IBM Plex Mono", monospace; font-size: 10px; font-weight: 600; padding: 2px 6px; border: 1px solid var(--rule-strong); white-space: nowrap; }
+    .badge-pass { background: var(--pass-bg); color: #FFFFFF; border-color: var(--pass-bg); }
     .tech-details { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--rule-soft); font-size: 11px; color: var(--ink-muted); }
     .tech-details summary { cursor: pointer; font-weight: 600; }
+    .hub-footer {
+      margin-top: auto; padding: 12px 32px; border-top: 1.5px solid var(--rule-strong);
+      background: var(--bg-elevated); display: flex; flex-wrap: wrap; align-items: center;
+      justify-content: space-between; gap: 12px; font-size: 11.5px;
+    }
+    .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+    .footer-links a { color: var(--ink-primary); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+    .footer-links a:hover { color: var(--accent); }
+    .pip-pill {
+      font-family: "IBM Plex Mono", monospace; font-size: 11px; padding: 3px 8px;
+      background: var(--well-bg); border: 1px solid var(--rule-strong); color: var(--ink-primary); cursor: pointer;
+    }
     .modal-backdrop {
       position: fixed; inset: 0; background: rgba(5, 8, 15, 0.65); z-index: 90;
       display: flex; align-items: center; justify-content: center; padding: 20px;
     }
     .modal-card {
-      width: 100%; max-width: 680px; background: var(--popover-bg); color: var(--ink-primary);
+      width: 100%; max-width: 700px; background: var(--popover-bg); color: var(--ink-primary);
       border: 2px solid var(--rule-strong); padding: 18px 20px; box-shadow: 0 18px 42px rgba(0,0,0,0.38);
+      max-height: 90vh; overflow-y: auto;
     }
     .modal-card textarea {
-      width: 100%; height: 310px; margin: 10px 0; padding: 10px;
+      width: 100%; height: 295px; margin: 10px 0; padding: 10px;
       background: #0B0F17; color: #E2E8F0; border: 1px solid var(--rule-strong);
       font-family: "IBM Plex Mono", monospace; font-size: 11.5px; line-height: 1.45;
     }
+    .steps-list { display: grid; grid-template-columns: 1fr; gap: 10px; margin: 10px 0 14px; }
+    .step-item { padding: 10px 12px; background: var(--well-bg); border: 1px solid var(--rule-soft); }
+    .step-item strong { display: block; margin-bottom: 3px; }
     .hidden { display: none !important; }
   </style>
 </head>
 <body>
 <div class="hub-shell">
   <header class="hub-topbar">
-    <a class="hub-brand" href="https://jameslehoux.com/" target="_blank" rel="noopener">
+    <a class="hub-brand" href="https://beamline.science/" target="_blank" rel="noopener" title="Visit BASE Laboratory (beamline.science)">
       <img src="./assets/baselab_logo.png" alt="BASE Lab" />
       <span>BASE LAB · OPENIMPALA HUB</span>
     </a>
     <nav class="hub-nav" id="top-nav">
-      <button class="nav-tab active" data-tab="slices">Slices</button>
-      <button class="nav-tab" data-tab="view3d">3D View</button>
-      <button class="nav-tab" data-tab="compare">Compare</button>
-      <button class="nav-tab" data-tab="pores">Discharge &amp; Pores</button>
-      <button class="nav-tab" data-tab="plan">Plan Scans</button>
-      <button class="nav-tab" data-tab="guide">Guide</button>
+      <button class="nav-tab active" data-tab="explore" type="button">Explore</button>
+      <button class="nav-tab" data-tab="view3d" type="button">3D</button>
+      <button class="nav-tab" data-tab="compare" type="button">Compare</button>
+      <button class="nav-tab" data-tab="performance" type="button">Cell performance</button>
+      <button class="nav-tab" data-tab="plan" type="button">Plan experiments</button>
+      <button class="nav-tab" data-tab="validation" type="button">Validation</button>
     </nav>
     <div class="hub-actions">
-      <button class="btn btn-subtle" id="btn-theme">Dark mode</button>
-      <button class="btn" id="btn-python-modal">Python / HPC script</button>
-      <button class="btn" id="btn-export-json">Export BPX (.json)</button>
+      <button class="btn btn-subtle" id="btn-theme" type="button">Dark mode</button>
+      <button class="btn" id="btn-python-modal" type="button">Python / HPC script</button>
+      <button class="btn" id="btn-export-json" type="button">Export metrics (.json)</button>
     </div>
   </header>
 
   <div class="hub-intro-bar" id="intro-bar">
-    <span><strong>OpenImpala</strong> solves 3D steady-state diffusion, directional tortuosity (τ_X, τ_Y, τ_Z), and electrochemical rate limits directly on porous media. Synthesise realistic 3D SDF electrodes, stream ring-audited synchrotron OME-Zarr scans under <strong>Real XCT</strong>, or export a ready-to-run <code>openimpala</code> Python script.</span>
+    <span><strong>OpenImpala</strong> computes how easily ions and electrons move through 3D porous electrodes directly from X-ray CT scans or synthetic microstructures. Adjust compression on the left, switch to <strong>Real XCT</strong> to solve a Diamond Light Source scan in your browser, or export a Python script for full-size volumes.</span>
     <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
-      <button class="intro-link-btn" id="btn-open-guide" type="button">New here? Open the 4-step Guide →</button>
+      <button class="intro-link-btn" id="btn-open-quickstart" type="button">Getting started →</button>
       <button class="intro-dismiss-btn" id="btn-dismiss-intro" type="button" title="Dismiss banner" aria-label="Dismiss banner">&times;</button>
     </div>
   </div>
@@ -253,88 +295,104 @@
   <main class="hub-stage">
     <!-- Left Control Sidebar -->
     <aside>
-      <div class="sec-heading"><span>Sample &amp; Physics</span><span class="mono" style="font-size:10.5px;opacity:0.75;">v0.5.0</span></div>
+      <div class="sec-heading">
+        <span>Sample &amp; Physics</span>
+        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.6.0 · OpenImpala 5.2.0</span>
+      </div>
       <div class="source-bar" id="source-bar">
-        <button class="source-btn active" data-src="generate">Generate 3D</button>
-        <button class="source-btn" data-src="xray">Real XCT</button>
-        <button class="source-btn" data-src="upload">Upload</button>
+        <button class="source-btn active" data-src="generate" type="button">Generate 3D</button>
+        <button class="source-btn" data-src="xray" type="button">Real XCT</button>
+        <button class="source-btn" data-src="upload" type="button">Upload</button>
       </div>
 
-      <!-- Source 1: 3D Physics Generators -->
+      <!-- Source 1: Streamlined Calibrated 3D Generators -->
       <div id="src-generate">
         <div class="field">
-          <div class="field-head"><span>3D Microstructure Model</span></div>
+          <div class="field-head"><span>Electrode material</span></div>
           <select id="gen-kind">
-            <option value="felt">Non-woven PAN carbon felt (3D SDF + resin web)</option>
-            <option value="cathode">Calendered 3-phase battery cathode (NMC + CBD)</option>
-            <option value="spinodal">Bicontinuous spinodal / ceramic cermet</option>
-            <option value="bcc_spheres">Analytical BCC sphere lattice (Maxwell check)</option>
-            <option value="pinhole_throat">Constricted pinhole barrier (Zoom-ROI check)</option>
-            <option value="cube">Straight-channel test cube (exact τ = 1.000)</option>
+            <option value="felt">Carbon felt (VRFB flow electrode)</option>
+            <option value="cathode">Li-ion cathode (calendered NMC811 / LFP)</option>
           </select>
         </div>
 
+        <div class="cal-box" id="gen-cal-badge">
+          <strong id="gen-cal-title">Calibrated to DLS I12 scan (451 kPa)</strong>
+          <span id="gen-cal-desc">Matches Diamond Light Source I12 PAN felt at 451 kPa (porosity 62.1%, tortuosity factor τ_Z ≈ 1.54 at 1.30 µm/px).</span>
+        </div>
+
         <div class="field" id="wrap-kpa">
-          <div class="field-head"><span>Clamping pressure</span><span class="readout" id="val-kpa">195 kPa</span></div>
+          <div class="field-head"><span>Compression pressure</span><span class="readout" id="val-kpa">195 kPa</span></div>
           <input type="range" id="inp-kpa" min="15" max="500" step="1" value="195" />
           <div class="kpa-pills">
             <button type="button" class="kpa-pill" data-kpa-pill="45">45 kPa</button>
             <button type="button" class="kpa-pill" data-kpa-pill="195">195 kPa</button>
-            <button type="button" class="kpa-pill" data-kpa-pill="451">451 kPa</button>
+            <button type="button" class="kpa-pill" data-kpa-pill="451">451 kPa (I12)</button>
           </div>
         </div>
 
         <div class="field hidden" id="wrap-porosity">
-          <div class="field-head"><span>Target open porosity (ε)</span><span class="readout" id="val-porosity">35%</span></div>
-          <input type="range" id="inp-porosity" min="18" max="84" step="1" value="35" />
+          <div class="field-head"><span>Porosity (calendering)</span><span class="readout" id="val-porosity">35%</span></div>
+          <input type="range" id="inp-porosity" min="20" max="58" step="1" value="35" />
         </div>
 
         <div class="field" id="wrap-feature">
-          <div class="field-head"><span id="lbl-feature">PAN fibre diameter</span><span class="readout" id="val-feature">9.6 µm</span></div>
-          <input type="range" id="inp-feature" min="4.0" max="18.0" step="0.4" value="9.6" />
+          <div class="field-head"><span id="lbl-feature">Fibre diameter</span><span class="readout" id="val-feature">10.6 µm</span></div>
+          <input type="range" id="inp-feature" min="5.0" max="18.0" step="0.2" value="10.6" />
         </div>
 
-        <div class="field" id="wrap-binder">
-          <div class="field-head"><span id="lbl-binder">Intersection resin web</span><span class="readout" id="val-binder">4.5%</span></div>
-          <input type="range" id="inp-binder" min="0" max="22" step="0.5" value="4.5" />
+        <div class="field hidden" id="wrap-binder">
+          <div class="field-head"><span id="lbl-binder">Binder fraction</span><span class="readout" id="val-binder">12.0%</span></div>
+          <input type="range" id="inp-binder" min="0" max="20" step="0.5" value="12" />
         </div>
 
-        <div class="field" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <div>
-            <div class="field-head"><span>Grid size</span><span class="readout" id="val-side">64³</span></div>
-            <input type="range" id="inp-side" min="24" max="80" step="8" value="64" />
-          </div>
-          <div>
-            <div class="field-head"><span>Random seed</span></div>
-            <input type="number" id="inp-seed" min="1" max="9999" value="42" />
-          </div>
-        </div>
-
-        <div class="field">
-          <div class="field-head"><span>Cell chemistry model</span></div>
+        <div class="field hidden" id="wrap-chem">
+          <div class="field-head"><span>Cathode chemistry</span></div>
           <select id="inp-chem">
-            <option value="vanadium_flow_felt">Vanadium Redox Flow (VRFB 1.4 V)</option>
             <option value="nmc811_li_ion">NMC811 | Graphite Li-Ion (4.2 V)</option>
-            <option value="lfp_high_rate">LFP | Graphite High-Rate (3.4 V)</option>
+            <option value="lfp_high_rate">LFP | Graphite Li-Ion (3.4 V)</option>
           </select>
         </div>
+
+        <div class="scale-note" id="felt-chem-note">Cell model locked to <strong>Vanadium Redox Flow (VRFB)</strong> · 4.2 mm uncompressed felt</div>
+
+        <div class="rev-warn hidden" id="rev-warning-banner"></div>
+
+        <details class="adv-details">
+          <summary>Advanced grid, voxel &amp; seed</summary>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+            <div>
+              <div class="field-head"><span>Grid size</span><span class="readout" id="val-side">64³</span></div>
+              <input type="range" id="inp-side" min="48" max="96" step="16" value="64" />
+            </div>
+            <div>
+              <div class="field-head"><span>Random seed</span></div>
+              <input type="number" id="inp-seed" min="1" max="9999" value="42" />
+            </div>
+          </div>
+          <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+              <input type="checkbox" id="chk-auto-vox" checked /> Auto voxel (≥ 8 px / feature)
+            </label>
+            <input type="number" id="inp-vox-manual" min="0.2" max="10" step="0.05" value="1.30" style="width:80px;padding:4px 6px;" disabled />
+          </div>
+        </details>
 
         <button class="btn btn-primary" id="btn-run-gen" type="button">Generate &amp; Solve 3D</button>
         <button class="btn btn-secondary" id="btn-sweep-5" type="button">Run 5-load compression sweep</button>
       </div>
 
-      <!-- Source 2: Ring-Audited Real XCT OME-Zarr Library -->
+      <!-- Source 2: Real X-ray CT Library -->
       <div id="src-xray" class="hidden">
         <div class="field">
-          <div class="field-head"><span>Curated OME-Zarr v0.4 Scan</span></div>
+          <div class="field-head"><span>Public X-ray CT dataset</span></div>
           <select id="xray-ds">
-            <option value="dls_i12_451">DLS I12 PAN Carbon Felt · 451 kPa (1.6 µm)</option>
-            <option value="oi_ceramic_100">OpenImpala Ceramic Micro-CT (100³, 1.0 µm)</option>
-            <option value="dls_i13_zn13x">DLS I13-2 Zeolite 13X + Ruby (3.25 µm)</option>
-            <option value="nlm25_dendritic">NLM25 Dendritic Electrode (2.0 µm)</option>
+            <option value="dls_i12_451">DLS I12 Carbon Felt · 451 kPa (1.30 µm/px)</option>
+            <option value="oi_ceramic_100">OpenImpala Porous Ceramic (100³, 1.0 µm/px)</option>
+            <option value="dls_i13_zn13x">DLS I13-2 Zeolite 13X (3.25 µm/px)</option>
+            <option value="nlm25_dendritic">Porous Electrode Micro-CT (2.0 µm/px)</option>
           </select>
         </div>
-        <div class="scale-note" id="xray-beamline-note">Diamond Light Source I12 · Polar de-ringed · Ring R² = 0.034</div>
+        <div class="scale-note" id="xray-beamline-note">Diamond Light Source Beamline I12 · Synchrotron micro-CT (192 × 192 × 128 px)</div>
 
         <div class="field">
           <div class="field-head"><span>XY slice Z index</span><span class="readout" id="val-xray-z">64 / 127</span></div>
@@ -378,16 +436,24 @@
           <div class="field-head"><span>NumPy 2D/3D Volume (.npy)</span></div>
           <input type="file" id="inp-upload-file" accept=".npy" />
         </div>
-        <div class="scale-note" id="upload-msg">Supports uint8, uint16, int32, float32, float64 (C or Fortran order, auto-cropped to ≤80³ in browser).</div>
+        <div class="scale-note" id="upload-msg">Supports uint8, uint16, int32, float32, float64 (C or Fortran order, centre-cropped to ≤ 80³ in browser).</div>
         <div class="field" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div>
             <div class="field-head"><span>Voxel size [µm]</span></div>
-            <input type="number" id="inp-upload-vox" min="0.05" max="100" step="0.1" value="1.6" />
+            <input type="number" id="inp-upload-vox" min="0.05" max="100" step="0.1" value="1.3" />
           </div>
           <div>
             <div class="field-head"><span>Threshold</span><span class="readout" id="val-upload-thr">Auto</span></div>
             <input type="range" id="inp-upload-thr" min="1" max="254" step="1" value="128" />
           </div>
+        </div>
+        <div class="field">
+          <div class="field-head"><span>Material type</span></div>
+          <select id="inp-upload-mat">
+            <option value="porous_medium">Generic porous medium (transport + permeability)</option>
+            <option value="felt">Flow-battery electrode (VRFB ASR)</option>
+            <option value="cathode">Li-ion battery electrode (NMC811 + BPX)</option>
+          </select>
         </div>
         <button class="btn btn-primary" id="btn-sim-upload" type="button">Simulate Uploaded Volume</button>
       </div>
@@ -397,8 +463,8 @@
     <section>
       <div id="sample-subtitle" style="font-weight:700;font-size:13.5px;margin-bottom:10px;">Loading 64³ 3D transport solver...</div>
 
-      <!-- TAB 1: SLICES + METRICS -->
-      <div id="pane-slices" class="pane-slices-grid">
+      <!-- TAB 1: EXPLORE (2D SLICES + METRICS) -->
+      <div id="pane-explore" class="pane-slices-grid">
         <div>
           <div class="slice-toolbar">
             <div class="seg-group">
@@ -413,7 +479,7 @@
               </div>
               <div class="seg-group">
                 <button type="button" class="seg-btn active" data-layer="flux">Flux |J/J₀|</button>
-                <button type="button" class="seg-btn" data-layer="phi">Potential φ</button>
+                <button type="button" class="seg-btn" data-layer="phi">Concentration φ</button>
                 <button type="button" class="seg-btn" data-layer="phase">Phases</button>
               </div>
             </div>
@@ -422,7 +488,7 @@
           <div class="micrograph-frame">
             <canvas id="slice-canvas" width="660" height="470"></canvas>
           </div>
-          <div class="probe-bar" id="cursor-probe-bar">Hover micrograph to inspect physical coordinates &amp; local PDE values</div>
+          <div class="probe-bar" id="cursor-probe-bar">Hover image to inspect physical coordinates and local values</div>
           <div class="stage-caption">
             <span id="slice-cap-left">—</span>
             <span class="mono" id="slice-cap-right">—</span>
@@ -437,27 +503,27 @@
               <input type="checkbox" id="chk-smooth-pores" checked /> Smooth pore field
             </label>
             <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" id="chk-zoom-roi" checked /> Bottleneck ROI
+              <input type="checkbox" id="chk-zoom-roi" checked /> Highlight peak flux throat
             </label>
           </div>
 
           <details class="tech-details">
-            <summary>Solver &amp; Zarr telemetry</summary>
+            <summary>Technical solver &amp; data details</summary>
             <div class="mono" id="tech-readout" style="margin-top:6px;">—</div>
           </details>
         </div>
 
         <!-- Right Metrics & Coupled Electrochemistry Column -->
         <div>
-          <div class="sec-heading"><span>3D-solved transport &amp; anisotropy</span></div>
+          <div class="sec-heading"><span>3D transport properties</span></div>
           <table class="results-table" id="results-table"></table>
 
-          <div class="sec-heading"><span id="right-analytic-heading">Coupled cell &amp; mechanical estimates</span></div>
+          <div class="sec-heading"><span id="right-analytic-heading">Flow-cell performance (VRFB)</span></div>
           <table class="results-table" id="analytic-table"></table>
 
           <div id="right-sim-box">
-            <div class="field-head" style="margin-bottom:5px;"><span id="right-dis-title">Coupled Newman + Butler–Volmer</span></div>
-            <div class="chart-box"><canvas id="right-discharge-canvas" height="192"></canvas></div>
+            <div class="field-head" style="margin-bottom:5px;"><span id="right-dis-title">VRFB polarization curve (1.6 M V)</span></div>
+            <div class="chart-box"><canvas id="right-discharge-canvas" height="196"></canvas></div>
           </div>
           <div id="right-xray-box" class="hidden">
             <div class="field-head" style="margin-bottom:5px;"><span>Active slice intensity histogram</span></div>
@@ -466,13 +532,13 @@
         </div>
       </div>
 
-      <!-- TAB 2: INTERACTIVE 3D DDA RAY-CAST VIEW -->
+      <!-- TAB 2: INTERACTIVE 3D VIEW -->
       <div id="pane-view3d" class="hidden">
         <div class="slice-toolbar">
           <div class="seg-group">
-            <button type="button" class="seg-btn active" data-mode3d="solid">Solid &amp; meniscus binder</button>
-            <button type="button" class="seg-btn" data-mode3d="flux">3D Flux bottlenecks |J/J₀|</button>
-            <button type="button" class="seg-btn" data-mode3d="pores">Connected vs Trapped pores</button>
+            <button type="button" class="seg-btn active" data-mode3d="solid">Solid &amp; binder</button>
+            <button type="button" class="seg-btn" data-mode3d="flux">3D flux bottlenecks |J/J₀|</button>
+            <button type="button" class="seg-btn" data-mode3d="pores">Connected vs trapped pores</button>
           </div>
           <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
             <label style="display:inline-flex;align-items:center;gap:6px;">
@@ -481,7 +547,7 @@
               <span class="readout" id="val-3d-angle">38°</span>
             </label>
             <label style="display:inline-flex;align-items:center;gap:6px;">
-              <span>Y Cutaway</span>
+              <span>Y cutaway</span>
               <input type="range" id="inp-3d-clip" min="20" max="100" value="82" style="width:100px;" />
               <span class="readout" id="val-3d-clip">82%</span>
             </label>
@@ -491,7 +557,7 @@
           <canvas id="canvas-3d" width="680" height="500"></canvas>
         </div>
         <div class="stage-caption">
-          <span id="cap-3d-left">3D DDA ray-cast volume</span>
+          <span id="cap-3d-left">3D cutaway volume</span>
           <span class="mono" id="cap-3d-right">—</span>
         </div>
       </div>
@@ -501,7 +567,7 @@
         <div class="slice-toolbar">
           <div style="display:flex;gap:16px;align-items:center;">
             <label style="cursor:pointer;"><input type="radio" name="cmpMode" value="sim" checked /> Simulated 3D runs</label>
-            <label style="cursor:pointer;"><input type="radio" name="cmpMode" value="raw" /> Ring-audited XCT scans</label>
+            <label style="cursor:pointer;"><input type="radio" name="cmpMode" value="raw" /> Public X-ray CT scans</label>
           </div>
           <label style="cursor:pointer;"><input type="checkbox" id="chk-cmp-link" checked /> Link slice sliders</label>
         </div>
@@ -521,48 +587,128 @@
         </div>
       </div>
 
-      <!-- TAB 4: DISCHARGE & OVERPOTENTIAL WATERFALL -->
-      <div id="pane-pores" class="hidden">
+      <!-- TAB 4: CELL PERFORMANCE -->
+      <div id="pane-performance" class="hidden">
         <div class="compare-grid">
           <div>
-            <div class="sec-heading"><span id="pores-dis-heading">Galvanostatic rate capability (0.5C–4C)</span></div>
-            <div class="chart-box"><canvas id="pores-discharge-canvas" height="285"></canvas></div>
+            <div class="sec-heading"><span id="pores-dis-heading">VRFB polarization curve (0–300 mA/cm²)</span></div>
+            <div class="chart-box"><canvas id="pores-discharge-canvas" height="290"></canvas></div>
           </div>
           <div>
-            <div class="sec-heading"><span id="pores-ov-heading">Mid-SOC overpotential waterfall (mV)</span></div>
-            <div class="chart-box"><canvas id="pores-conn-canvas" height="285"></canvas></div>
+            <div class="sec-heading"><span id="pores-ov-heading">Voltage loss breakdown [mV]</span></div>
+            <div class="chart-box"><canvas id="pores-conn-canvas" height="290"></canvas></div>
           </div>
         </div>
       </div>
 
-      <!-- TAB 5: BAYESIAN MATÉRN-5/2 GP SCAN PLANNER -->
+      <!-- TAB 5: PLAN EXPERIMENTS (BAYESIAN GP) -->
       <div id="pane-plan" class="hidden">
-        <div class="sec-heading"><span>Autonomous Clamping Planner · Matérn-5/2 Gaussian Process + Expected Improvement</span></div>
-        <p class="scale-note" id="plan-banner" style="font-size:12.5px;margin-bottom:10px;">Evaluating campaign history...</p>
+        <div class="sec-heading"><span>Compression Experiment Planner · Gaussian Process Surrogate + Expected Improvement</span></div>
+        <p class="scale-note" id="plan-banner" style="font-size:12.5px;margin-bottom:10px;">Evaluating solved compression states...</p>
         <div class="chart-box"><canvas id="plan-gp-canvas" height="330"></canvas></div>
-        <button class="btn btn-primary" id="btn-run-suggested" type="button" style="max-width:340px;">Simulate EI-suggested load</button>
+        <button class="btn btn-primary" id="btn-run-suggested" type="button" style="max-width:340px;">Simulate suggested pressure</button>
       </div>
 
-      <!-- TAB 6: INTERACTIVE 4-STEP VERIFICATION & BENCHMARK GUIDE -->
-      <div id="pane-guide" class="hidden">
-        <div class="sec-heading"><span>Verification &amp; Research Walkthrough</span></div>
+      <!-- TAB 6: VALIDATION SUITE -->
+      <div id="pane-validation" class="hidden">
+        <div class="sec-heading"><span>Solver Analytical &amp; Synchrotron Validation Suite</span></div>
+        <p class="scale-note" style="font-size:12px;margin-bottom:12px;">Verify the in-browser 3D finite-volume solver against exact analytical bounds and C++ AMReX <code>OpenImpala 5.2.0</code> reference results.</p>
         <div class="guide-grid" id="guide-cards"></div>
       </div>
     </section>
   </main>
+
+  <!-- Persistent Ecosystem, Install, Citation & Licence Footer -->
+  <footer class="hub-footer">
+    <div class="footer-links">
+      <a href="https://github.com/BASE-Laboratory/OpenImpala" target="_blank" rel="noopener">GitHub (OpenImpala)</a>
+      <a href="https://base-laboratory.github.io/OpenImpala/" target="_blank" rel="noopener">Documentation &amp; Tutorials</a>
+      <button type="button" class="pip-pill" id="btn-copy-pip" title="Click to copy pip install command">pip install &quot;openimpala[openmpi]&quot;</button>
+      <a href="https://doi.org/10.1016/j.softx.2021.100729" target="_blank" rel="noopener">Paper (SoftwareX DOI)</a>
+      <button type="button" class="intro-link-btn" id="btn-cite-modal">Cite (BibTeX)</button>
+      <a href="https://github.com/BASE-Laboratory/OpenImpala/blob/master/LICENSE" target="_blank" rel="noopener">BSD-3-Clause Licence</a>
+    </div>
+    <div class="footer-links">
+      <a href="https://beamline.science/" target="_blank" rel="noopener">BASE Laboratory (beamline.science)</a>
+      <a href="mailto:j.lehoux@greenwich.ac.uk">j.lehoux@greenwich.ac.uk</a>
+    </div>
+  </footer>
 </div>
 
 <!-- Reproducible Python / HPC Modal -->
 <div id="python-modal" class="modal-backdrop hidden">
   <div class="modal-card">
     <div class="sec-heading" style="margin-top:0;">
-      <span>Reproduce at Full Scale in Python (OpenImpala v5.2 + basecoat)</span>
+      <span>Reproduce &amp; Scale Up in Python (OpenImpala 5.2.0 + basecoat 0.3.0)</span>
       <button class="btn btn-subtle" id="btn-close-modal" type="button">Close &times;</button>
     </div>
-    <p class="scale-note">Run the exact 3-axis AMReX Geometric Multigrid (<code>mlmg</code>) / HYPRE solver on full <code>512³–2048³</code> tomograms:</p>
+    <p class="scale-note" id="python-modal-note">Solves the active subvolume (or remove the ROI slice to scale to <code>512³–2048³</code> tomograms on multi-core CPU / MPI / CUDA):</p>
     <textarea id="python-code-box" readonly></textarea>
-    <div style="display:flex;gap:10px;justify-content:flex-end;">
+    <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;">
+      <button class="btn" id="btn-download-npy" type="button">Download current 3D volume (.npy)</button>
       <button class="btn btn-primary" id="btn-copy-python" type="button" style="width:auto;">Copy Python script</button>
+    </div>
+  </div>
+</div>
+
+<!-- Getting Started Modal -->
+<div id="quickstart-modal" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <div class="sec-heading" style="margin-top:0;">
+      <span>Getting Started with The OpenImpala Hub</span>
+      <button class="btn btn-subtle" id="btn-close-quickstart" type="button">Close &times;</button>
+    </div>
+    <p class="scale-note" style="font-size:12px;">The Hub runs a real 3D finite-volume Laplace diffusion solver directly in your browser (subvolumes up to <code>96³</code> in ~1 s) so you can test microstructures before scaling to full <code>1024³+</code> tomograms with Python <code>openimpala</code>.</p>
+    <div class="steps-list">
+      <div class="step-item">
+        <strong>1. Explore 2D flux bottlenecks &amp; 3D cutaways</strong>
+        Drag the <em>Compression pressure</em> slider (or switch to <em>Li-ion cathode</em>) on the left. Bright channels show where diffusive ion flux crowds through narrow pore throats; open the <strong>3D</strong> tab to orbit and slice inside the volume.
+      </div>
+      <div class="step-item">
+        <strong>2. Solve real synchrotron X-ray CT scans</strong>
+        Click <strong>Real XCT</strong> in the sidebar to stream Diamond Light Source micro-CT subvolumes (including the <code>451 kPa</code> compressed carbon felt at <code>1.30 µm/px</code>) and compare low vs high compression side-by-side under <strong>Compare</strong>.
+      </div>
+      <div class="step-item">
+        <strong>3. Export verified Python code or upload your own .npy</strong>
+        Click <strong>Python / HPC script</strong> in the top bar for a tested <code>openimpala 5.2.0</code> script (plus one-click <code>.npy</code> export of the active 3D array), or check solver accuracy under <strong>Validation</strong>.
+      </div>
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn" id="btn-quickstart-validation" type="button">Open Validation suite</button>
+      <button class="btn btn-primary" id="btn-quickstart-start" type="button" style="width:auto;">Start exploring</button>
+    </div>
+  </div>
+</div>
+
+<!-- Citation (BibTeX) Modal -->
+<div id="cite-modal" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <div class="sec-heading" style="margin-top:0;">
+      <span>Cite OpenImpala</span>
+      <button class="btn btn-subtle" id="btn-close-cite" type="button">Close &times;</button>
+    </div>
+    <p class="scale-note">If you use OpenImpala or the Hub in published research, please cite the SoftwareX solver paper (and the 2023 homogenisation paper when using periodic diffusivity tensors):</p>
+    <textarea id="cite-bibtex-box" readonly style="height:230px;">@article{LeHoux2021OpenImpala,
+  title   = {{OpenImpala}: {OPEN} source {IMage} based {PArallisable} {Linear} {Algebra} solver},
+  author  = {Le Houx, James and Kramer, Denis},
+  year    = {2021},
+  journal = {SoftwareX},
+  volume  = {15},
+  pages   = {100729},
+  doi     = {10.1016/j.softx.2021.100729}
+}
+
+@article{LeHoux2023Homogenisation,
+  title   = {Homogenisation-based effective diffusivity in porous battery electrodes},
+  author  = {Le Houx, James and Kramer, Denis},
+  year    = {2023},
+  journal = {Transport in Porous Media},
+  volume  = {150},
+  pages   = {71--88},
+  doi     = {10.1007/s11242-023-01993-7}
+}</textarea>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn btn-primary" id="btn-copy-bibtex" type="button" style="width:auto;">Copy BibTeX</button>
     </div>
   </div>
 </div>

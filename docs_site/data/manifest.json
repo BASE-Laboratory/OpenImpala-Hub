@@ -1,5 +1,5 @@
 {
-  "version": "0.5.0",
+  "version": "0.6.0",
   "ring_gate_max_r2": 0.08,
   "curated_xct_stores": [
     {
@@ -19,8 +19,7 @@
     },
     {
       "store": "dls_i12_451kpa.ome.zarr",
-      "segmented_store": "dls_i12_felt_451kpa.ome.zarr",
-      "label": "DLS I12 Virgin PAN Carbon Felt \u00b7 451 kPa (0.053 mV/V, 1.6 um)",
+      "label": "DLS I12 Virgin PAN Carbon Felt \u00b7 451 kPa (1.30 um/px)",
       "clamping_kpa": 451.0,
       "ring_r2": 0.0338,
       "shape_zyx": [
@@ -33,7 +32,7 @@
         192,
         192
       ],
-      "voxel_um": 1.6
+      "voxel_um": 1.3
     },
     {
       "store": "dls_i13_zn13x_capillary.ome.zarr",

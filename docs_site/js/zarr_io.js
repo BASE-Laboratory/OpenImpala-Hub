@@ -8,28 +8,25 @@
 export const XCT_DATASETS = {
   dls_i12_451: {
     key: "dls_i12_451",
-    label: "DLS I12 Virgin PAN Carbon Felt · 451 kPa (1.6 µm, polar de-ringed)",
-    shortLabel: "DLS I12 PAN Felt (451 kPa)",
-    beamline: "Diamond Light Source I12 · Ring R² = 0.034",
-    voxUm: 1.6,
+    label: "DLS I12 PAN Carbon Felt · 451 kPa (1.30 µm/px)",
+    shortLabel: "DLS I12 Carbon Felt (451 kPa)",
+    beamline: "Diamond Light Source Beamline I12 · Synchrotron micro-CT (192 × 192 × 128 px)",
+    voxUm: 1.30,
     shape: [128, 192, 192],
     chunks: [16, 192, 192],
     roiBox: [64, 64, 64],
     brightIsSolid: true,
     denoiseRoi: true,
     isNonElectrode: false,
+    materialClass: "felt",
     defaultChem: "vanadium_flow_felt",
-    store: "data/dls_i12_451kpa.ome.zarr",
-    segmentedStore: "data/dls_i12_felt_451kpa.ome.zarr",
-    segmentedShape: [64, 96, 96],
-    segmentedChunks: [32, 96, 96],
-    segmentedVoxUm: 3.2
+    store: "data/dls_i12_451kpa.ome.zarr"
   },
   oi_ceramic_100: {
     key: "oi_ceramic_100",
-    label: "OpenImpala Ceramic Porous Medium Micro-CT (100³, 1.0 µm)",
-    shortLabel: "OpenImpala Ceramic XCT (100³)",
-    beamline: "Canonical OpenImpala Benchmark · 65.4% pore",
+    label: "OpenImpala Porous Ceramic Micro-CT (100³, 1.0 µm/px)",
+    shortLabel: "OpenImpala Ceramic (100³)",
+    beamline: "OpenImpala reference porous ceramic · 100 × 100 × 100 px (65.4% pore)",
     voxUm: 1.0,
     shape: [100, 100, 100],
     chunks: [25, 100, 100],
@@ -37,14 +34,15 @@ export const XCT_DATASETS = {
     brightIsSolid: true,
     denoiseRoi: false,
     isNonElectrode: true,
+    materialClass: "porous_medium",
     defaultChem: "nmc811_li_ion",
     store: "data/openimpala_ceramic_100.ome.zarr"
   },
   dls_i13_zn13x: {
     key: "dls_i13_zn13x",
-    label: "DLS I13-2 Zeolite 13X Capillary + Ruby Sphere (3.25 µm, Green et al. 2025)",
+    label: "DLS I13-2 Zeolite 13X Capillary (3.25 µm/px, Green et al. 2025)",
     shortLabel: "DLS I13-2 Zeolite 13X",
-    beamline: "Diamond I13-2 · DOI 10.5281/zenodo.14245751 · Ring R² = 0.008",
+    beamline: "Diamond Light Source I13-2 · Zenodo DOI 10.5281/zenodo.14245751 (400 × 400 × 48 px)",
     voxUm: 3.25,
     shape: [48, 400, 400],
     chunks: [8, 400, 400],
@@ -53,14 +51,15 @@ export const XCT_DATASETS = {
     brightIsSolid: true,
     denoiseRoi: true,
     isNonElectrode: true,
+    materialClass: "porous_medium",
     defaultChem: "nmc811_li_ion",
     store: "data/dls_i13_zn13x_capillary.ome.zarr"
   },
   nlm25_dendritic: {
     key: "nlm25_dendritic",
-    label: "Dendritic / Porous Electrode Micro-CT (nlm25, 2.0 µm)",
-    shortLabel: "NLM25 Dendritic Electrode",
-    beamline: "Segmented Dendritic Electrode Stack · 128 × 256 × 256",
+    label: "Porous Electrode Micro-CT (nlm25, 2.0 µm/px)",
+    shortLabel: "Porous Electrode XCT (nlm25)",
+    beamline: "Segmented porous electrode tomogram · 256 × 256 × 128 px",
     voxUm: 2.0,
     shape: [128, 256, 256],
     chunks: [16, 256, 256],
@@ -68,6 +67,7 @@ export const XCT_DATASETS = {
     brightIsSolid: true,
     denoiseRoi: false,
     isNonElectrode: false,
+    materialClass: "cathode",
     defaultChem: "nmc811_li_ion",
     store: "data/nlm25_dendritic_xct.ome.zarr"
   }
@@ -236,28 +236,22 @@ export async function extractXctRoiPhaseVolume(dsKey, { cx, cy, cz, sideXY = 64,
   };
 }
 
-export async function loadSegmentedFelt451Store() {
-  const ds = XCT_DATASETS.dls_i12_451;
-  const [nz, ny, nx] = ds.segmentedShape;
-  const [cz, cy, cx] = ds.segmentedChunks;
-  const full = new Uint8Array(nz * ny * nx);
-  for (let iz = 0; iz < Math.ceil(nz / cz); iz++) {
-    const { buf } = await fetchZarrChunk(ds.segmentedStore, iz, 0, 0);
-    const zCount = Math.min(cz, nz - iz * cz);
-    full.set(buf.subarray(0, zCount * cy * cx), iz * cz * ny * nx);
-  }
-  // Centre 64^3 subvolume from (64, 96, 96) at 3.2 um/px
-  const side = 64;
-  const y0 = Math.floor((ny - side) / 2);
-  const x0 = Math.floor((nx - side) / 2);
-  const crop = new Uint8Array(side * side * side);
-  for (let z = 0; z < side; z++) {
-    for (let y = 0; y < side; y++) {
-      const srcOff = z * ny * nx + (y0 + y) * nx + x0;
-      crop.set(full.subarray(srcOff, srcOff + side), z * side * side + y * side);
-    }
-  }
-  return { phase: crop, nz: side, ny: side, nx: side, voxUm: ds.segmentedVoxUm };
+export function encodeNpyUint8(u8, nz, ny, nx) {
+  const dict = `{'descr': '|u1', 'fortran_order': False, 'shape': (${nz}, ${ny}, ${nx}), }`;
+  const baseLen = 10 + dict.length + 1;
+  const padLen = Math.ceil(baseLen / 64) * 64 - baseLen;
+  const hdrStr = dict + " ".repeat(padLen) + "\n";
+  const hdrBytes = new TextEncoder().encode(hdrStr);
+  const out = new Uint8Array(10 + hdrBytes.length + u8.length);
+  out[0] = 0x93;
+  out.set(new TextEncoder().encode("NUMPY"), 1);
+  out[6] = 1;
+  out[7] = 0;
+  out[8] = hdrBytes.length & 0xff;
+  out[9] = (hdrBytes.length >> 8) & 0xff;
+  out.set(hdrBytes, 10);
+  out.set(u8, 10 + hdrBytes.length);
+  return out;
 }
 
 export function parseNpyArrayBuffer(ab) {

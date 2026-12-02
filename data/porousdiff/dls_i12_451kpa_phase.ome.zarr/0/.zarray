@@ -1,8 +1,8 @@
 {
   "chunks": [
     32,
-    96,
-    96
+    64,
+    64
   ],
   "compressor": {
     "id": "zlib",
@@ -15,8 +15,8 @@
   "order": "C",
   "shape": [
     64,
-    96,
-    96
+    64,
+    64
   ],
   "zarr_format": 2
 }

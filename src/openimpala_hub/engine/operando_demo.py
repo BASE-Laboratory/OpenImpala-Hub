@@ -227,8 +227,8 @@ def discover_operando_datasets() -> dict[str, OperandoDataset]:
     if i12_451.is_dir() and i12_csv.is_file():
         found["dls_i12_felt"] = OperandoDataset(
             key="dls_i12_felt",
-            label="DLS I12 Virgin PAN Carbon Felt · 451 kPa (1.6 µm, polar de-ringed)",
-            voxel_size_um=1.6,
+            label="DLS I12 PAN Carbon Felt · 451 kPa (1.30 µm/px)",
+            voxel_size_um=1.30,
             echem_csv=i12_csv,
             timepoints=(Timepoint(label="451 kPa (0.053 mV/V, off-axis)", path=i12_451, t_h=2.5),),
         )
