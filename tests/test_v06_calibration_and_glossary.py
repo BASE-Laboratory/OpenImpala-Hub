@@ -280,8 +280,8 @@ console.log(JSON.stringify({{
         )
         res = json.loads(proc.stdout.strip().splitlines()[-1])
 
-        # 1. DLS I12 451 kPa full2x phase-contrast felt: ~63.5% pore
-        assert 0.59 <= res["i12"]["pore"] <= 0.68
+        # 1. DLS I12 451 kPa full2x halo-suppressed Otsu (T=142): ~69.2% pore
+        assert 0.65 <= res["i12"]["pore"] <= 0.74
         # 2. NMC cathode nano-CT 3-phase Multi-Otsu: realistic pore (~31%), binder (~28%), active (~41%)
         assert 0.22 <= res["nmc"]["pore"] <= 0.40
         assert 0.16 <= res["nmc"]["binder"] <= 0.38
@@ -292,8 +292,8 @@ console.log(JSON.stringify({{
         # 4. DLS I13-2 Zeolite 13X: interior crystal ROI is >95% solid (97.0%, zero 50/50 photon-noise static!)
         assert 0.45 <= res["i13Full"]["pore"] <= 0.66
         assert res["i13Interior"]["solid"] >= 0.95
-        # 5. OpenImpala 2-phase benchmark 100^3: fixed polarity -> ~60.2% raw / ~64.0% 2x-pooled pore (NOT inverted 39.8% pore!)
-        assert 0.58 <= res["cer"]["pore"] <= 0.66
+        # 5. OpenImpala 2-phase benchmark 100^3: fixed polarity -> ~60.2% raw / ~57.5% 2x majority-pooled pore (NOT inverted 39.8% pore!)
+        assert 0.55 <= res["cer"]["pore"] <= 0.66
     finally:
         httpd.shutdown()
 

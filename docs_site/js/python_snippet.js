@@ -216,7 +216,7 @@ export function buildBpxJson(run) {
   return JSON.stringify({
     Header: {
       BPX: 1.0,
-      Title: `OpenImpala Hub 0.6.3 · OpenImpala 5.2.0 — ${run.label}`,
+      Title: `OpenImpala Hub 0.6.4 · OpenImpala 5.2.0 — ${run.label}`,
       Model: "DFN",
       Provenance: run.provenance
     },
@@ -244,7 +244,7 @@ export function buildBpxJson(run) {
 
 export function buildTransportMetricsJson(run) {
   const payload = {
-    schema: "openimpala_hub.transport_summary.v0.6.3",
+    schema: "openimpala_hub.transport_summary.v0.6.4",
     openimpala_version: "5.2.0",
     label: run.label,
     material_class: run.materialClass,

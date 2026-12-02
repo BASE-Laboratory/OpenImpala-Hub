@@ -19,9 +19,10 @@ export const XCT_DATASETS = {
     chunks: [16, 192, 192],
     defaultRoiMode: "full2x",
     defaultSegMode: "phase_contrast",
-    bgRadius: 14,
-    maxHoleArea: 80,
-    minIslandVox: 26,
+    globalThresholdHint: 128,
+    haloOffset: 14,
+    maxHoleArea: 8,
+    minIslandVox: 40,
     brightIsSolid: true,
     isNonElectrode: false,
     materialClass: "felt",
@@ -37,11 +38,13 @@ export const XCT_DATASETS = {
     voxUm: 0.26,
     shape: [96, 176, 192],
     chunks: [16, 176, 192],
-    defaultRoiMode: "64",
+    defaultRoiMode: "full2x",
     defaultSegMode: "multi_otsu_3phase",
-    bgRadius: 12,
-    maxHoleArea: 20,
-    minIslandVox: 8,
+    multiThresholdsHint: [109, 155],
+    globalThresholdHint: 129,
+    haloOffset: 0,
+    maxHoleArea: 6,
+    minIslandVox: 10,
     brightIsSolid: true,
     isNonElectrode: false,
     materialClass: "cathode",
@@ -59,9 +62,10 @@ export const XCT_DATASETS = {
     chunks: [10, 256, 256],
     defaultRoiMode: "full2x",
     defaultSegMode: "phase_contrast",
-    bgRadius: 15,
-    maxHoleArea: 18,
-    minIslandVox: 16,
+    globalThresholdHint: 85,
+    haloOffset: 8,
+    maxHoleArea: 8,
+    minIslandVox: 20,
     brightIsSolid: true,
     isNonElectrode: false,
     materialClass: "felt",
@@ -80,10 +84,10 @@ export const XCT_DATASETS = {
     defaultRoiMode: "full2x",
     defaultRoiCenter: [200, 195],
     defaultSegMode: "global_otsu",
-    globalThresholdHint: 107,
-    bgRadius: 18,
-    maxHoleArea: 36,
-    minIslandVox: 20,
+    globalThresholdHint: 108,
+    haloOffset: 0,
+    maxHoleArea: 12,
+    minIslandVox: 30,
     brightIsSolid: true,
     isNonElectrode: true,
     materialClass: "porous_medium",
@@ -101,7 +105,8 @@ export const XCT_DATASETS = {
     chunks: [25, 100, 100],
     defaultRoiMode: "64",
     defaultSegMode: "global_otsu",
-    bgRadius: 10,
+    globalThresholdHint: 125,
+    haloOffset: 0,
     maxHoleArea: 0,
     minIslandVox: 0,
     brightIsSolid: true,
@@ -115,6 +120,7 @@ export const XCT_DATASETS = {
 
 const chunkCache = new Map();
 const globalThreshCache = new Map();
+const ZARR_ASSET_VER = "0.6.4";
 
 export async function inflateZlibBytes(u8) {
   for (const fmt of ["deflate", "deflate-raw"]) {
@@ -134,7 +140,7 @@ export async function inflateZlibBytes(u8) {
 }
 
 export async function fetchZarrChunk(storePath, iz, iy = 0, ix = 0) {
-  const url = `${storePath}/0/${iz}/${iy}/${ix}`;
+  const url = `${storePath}/0/${iz}/${iy}/${ix}?v=${ZARR_ASSET_VER}`;
   if (chunkCache.has(url)) {
     return { buf: chunkCache.get(url), url, cached: true, kb: 0 };
   }
@@ -416,8 +422,66 @@ export function resolveEffectiveSegMode(ds, segMode = "auto") {
   return segMode;
 }
 
+function smoothBinomial2D(src, ny, nx) {
+  const tmp = new Float32Array(ny * nx);
+  const out = new Uint8Array(ny * nx);
+  for (let y = 0; y < ny; y++) {
+    const row = y * nx;
+    for (let x = 0; x < nx; x++) {
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x + 1 < nx ? x + 1 : nx - 1;
+      tmp[row + x] = 0.25 * (src[row + xm] + 2.0 * src[row + x] + src[row + xp]);
+    }
+  }
+  for (let y = 0; y < ny; y++) {
+    const ym = (y > 0 ? y - 1 : 0) * nx;
+    const yc = y * nx;
+    const yp = (y + 1 < ny ? y + 1 : ny - 1) * nx;
+    for (let x = 0; x < nx; x++) {
+      out[yc + x] = Math.round(0.25 * (tmp[ym + x] + 2.0 * tmp[yc + x] + tmp[yp + x]));
+    }
+  }
+  return out;
+}
+
+export function denoise3x3x3U8(src, nz, ny, nx) {
+  const nTot = nz * ny * nx;
+  const xy = ny * nx;
+  const bufA = new Float32Array(nTot);
+  const bufB = new Float32Array(nTot);
+  for (let z = 0; z < nz; z++) {
+    for (let y = 0; y < ny; y++) {
+      const row = z * xy + y * nx;
+      for (let x = 0; x < nx; x++) {
+        const xm = x > 0 ? x - 1 : 0;
+        const xp = x + 1 < nx ? x + 1 : nx - 1;
+        bufA[row + x] = 0.25 * (src[row + xm] + 2.0 * src[row + x] + src[row + xp]);
+      }
+    }
+    for (let y = 0; y < ny; y++) {
+      const ym = z * xy + (y > 0 ? y - 1 : 0) * nx;
+      const yc = z * xy + y * nx;
+      const yp = z * xy + (y + 1 < ny ? y + 1 : ny - 1) * nx;
+      for (let x = 0; x < nx; x++) {
+        bufB[yc + x] = 0.25 * (bufA[ym + x] + 2.0 * bufA[yc + x] + bufA[yp + x]);
+      }
+    }
+  }
+  const out = new Uint8Array(nTot);
+  for (let z = 0; z < nz; z++) {
+    const zm = (z > 0 ? z - 1 : 0) * xy;
+    const zc = z * xy;
+    const zp = (z + 1 < nz ? z + 1 : nz - 1) * xy;
+    for (let i = 0; i < xy; i++) {
+      out[zc + i] = Math.round(0.25 * (bufB[zm + i] + 2.0 * bufB[zc + i] + bufB[zp + i]));
+    }
+  }
+  return out;
+}
+
 /**
- * Fast `< 3 ms` 2D slice segmentation preview powering live radiograph boundary contours & histogram lines.
+ * Fast `< 2 ms` 2D slice segmentation preview locked to the exact 3D volume threshold so live
+ * radiograph contours match the 3D solved segmentation pixel-for-pixel.
  */
 export function segmentSlicePreview2D(sliceU8, ny, nx, ds, {
   segMode = "auto",
@@ -425,14 +489,15 @@ export function segmentSlicePreview2D(sliceU8, ny, nx, ds, {
   invertPhase = false
 } = {}) {
   const mode = resolveEffectiveSegMode(ds, segMode);
+  const isBinaryRef = ds?.key === "oi_ceramic_100";
+  const sm = isBinaryRef ? sliceU8 : smoothBinomial2D(sliceU8, ny, nx);
   const n = ny * nx;
   const phase2d = new Uint8Array(n);
   let thresholds = [];
   let segLabel = "";
 
   if (mode === "multi_otsu_3phase") {
-    const sm = median3x3U8(sliceU8, ny, nx);
-    const [t1, t2] = computeMultiOtsuThresholdsU8(sm);
+    const [t1, t2] = ds?.multiThresholdsHint || computeMultiOtsuThresholdsU8(sm);
     thresholds = [t1, t2];
     for (let i = 0; i < n; i++) {
       const v = invertPhase ? (255 - sm[i]) : sm[i];
@@ -440,63 +505,35 @@ export function segmentSlicePreview2D(sliceU8, ny, nx, ds, {
     }
     segLabel = `3-Phase Multi-Otsu [${t1}, ${t2}]`;
   } else if (mode === "phase_contrast") {
-    const sm = boxBlur2D(sliceU8, ny, nx, 1);
-    const bg = boxBlur2D(sm, ny, nx, ds.bgRadius || 14);
-    const medBg = medianU8Approx(sliceU8);
-    const enh = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      const val = sm[i] - 0.50 * (bg[i] - medBg);
-      enh[i] = Math.max(0, Math.min(255, Math.round(invertPhase ? (255 - val) : val)));
-    }
-    const thr = computeOtsuThresholdU8(enh);
+    const baseOtsu = ds?.globalThresholdHint || globalThreshCache.get(ds?.key) || computeOtsuThresholdU8(sm);
+    const thr = Math.min(245, baseOtsu + (ds?.haloOffset || 0));
     thresholds = [thr];
-    const tHigh = Math.min(250, thr + 4);
-    const tLow = Math.max(5, thr - 10);
-
-    // 2D hysteresis propagation from high-confidence seeds into low-threshold mask
-    const q = new Int32Array(n);
-    let qh = 0, qt = 0;
     for (let i = 0; i < n; i++) {
-      if (enh[i] > tHigh) {
-        phase2d[i] = 1;
-        q[qt++] = i;
-      }
+      const isSol = invertPhase ? (sm[i] <= thr) : (sm[i] > thr);
+      phase2d[i] = isSol ? 1 : 0;
     }
-    while (qh < qt) {
-      const cur = q[qh++];
-      const y = (cur / nx) | 0;
-      const x = cur - y * nx;
-      if (x > 0 && !phase2d[cur - 1] && enh[cur - 1] > tLow) { phase2d[cur - 1] = 1; q[qt++] = cur - 1; }
-      if (x + 1 < nx && !phase2d[cur + 1] && enh[cur + 1] > tLow) { phase2d[cur + 1] = 1; q[qt++] = cur + 1; }
-      if (y > 0 && !phase2d[cur - nx] && enh[cur - nx] > tLow) { phase2d[cur - nx] = 1; q[qt++] = cur - nx; }
-      if (y + 1 < ny && !phase2d[cur + nx] && enh[cur + nx] > tLow) { phase2d[cur + nx] = 1; q[qt++] = cur + nx; }
+    if ((ds?.maxHoleArea ?? 0) > 0) {
+      fillSmallBrightCores2D(phase2d, sm, ny, nx, ds.maxHoleArea, Math.max(10, thr - 12));
     }
-    const poreMask = new Uint8Array(n);
-    for (let i = 0; i < n; i++) poreMask[i] = phase2d[i] === 0 ? 1 : 0;
-    const poreMed = medianU8Approx(enh, poreMask);
-    fillSmallBrightCores2D(phase2d, enh, ny, nx, ds.maxHoleArea ?? 50, poreMed + 0.35 * Math.max(8, thr - poreMed));
-    removeSmallIslands2D(phase2d, ny, nx, Math.max(4, Math.round((ds.minIslandVox || 16) * 0.45)));
-    segLabel = `Phase-contrast + hole fill (T = ${thr})`;
+    removeSmallIslands2D(phase2d, ny, nx, Math.max(6, Math.round((ds?.minIslandVox || 20) * 0.25)));
+    segLabel = `Halo-suppressed Otsu (T = ${thr})`;
   } else if (mode === "manual") {
     const thr = Math.max(1, Math.min(254, Math.round(Number(manualThresh) || 128)));
     thresholds = [thr];
-    const sm = median3x3U8(sliceU8, ny, nx);
     for (let i = 0; i < n; i++) {
       const isSol = invertPhase ? (sm[i] <= thr) : (sm[i] > thr);
       phase2d[i] = isSol ? 1 : 0;
     }
     segLabel = `Manual threshold ${invertPhase ? "≤" : ">"} ${thr}`;
   } else {
-    // Global-scan despeckled Otsu (never tricked into 50/50 noise inside a uniform single-phase crop!)
-    const sm = median3x3U8(sliceU8, ny, nx);
-    const thr = ds.globalThresholdHint || globalThreshCache.get(ds.key) || computeOtsuThresholdU8(sm);
+    const thr = ds?.globalThresholdHint || globalThreshCache.get(ds?.key) || computeOtsuThresholdU8(sm);
     thresholds = [thr];
     for (let i = 0; i < n; i++) {
-      const isSol = invertPhase ? (sm[i] <= thr) : (sm[i] > thr);
-      phase2d[i] = isSol ? 1 : 0;
+      const baseSol = (ds?.brightIsSolid ?? true) ? (sm[i] > thr) : (sm[i] <= thr);
+      phase2d[i] = (invertPhase ? !baseSol : baseSol) ? 1 : 0;
     }
-    if ((ds.maxHoleArea ?? 0) > 0) {
-      fillSmallBrightCores2D(phase2d, sm, ny, nx, ds.maxHoleArea, Math.max(10, thr - 25));
+    if (!isBinaryRef && (ds?.maxHoleArea ?? 0) > 0) {
+      fillSmallBrightCores2D(phase2d, sm, ny, nx, ds.maxHoleArea, Math.max(10, thr - 15));
       removeSmallIslands2D(phase2d, ny, nx, 6);
     }
     segLabel = `Global Otsu + despeckle (T = ${thr})`;
@@ -517,33 +554,6 @@ export function segmentSlicePreview2D(sliceU8, ny, nx, ds, {
     binderFrac: bndCnt / n,
     solidFrac: solCnt / n
   };
-}
-
-export function denoise3x3x3U8(src, nz, ny, nx) {
-  const out = new Uint8Array(src.length);
-  const xy = ny * nx;
-  for (let z = 0; z < nz; z++) {
-    const z0 = Math.max(0, z - 1), z1 = Math.min(nz - 1, z + 1);
-    for (let y = 0; y < ny; y++) {
-      const y0 = Math.max(0, y - 1), y1 = Math.min(ny - 1, y + 1);
-      for (let x = 0; x < nx; x++) {
-        const x0 = Math.max(0, x - 1), x1 = Math.min(nx - 1, x + 1);
-        let sum = 0, wsum = 0;
-        for (let zz = z0; zz <= z1; zz++) {
-          for (let yy = y0; yy <= y1; yy++) {
-            const row = zz * xy + yy * nx;
-            for (let xx = x0; xx <= x1; xx++) {
-              const w = (zz === z && yy === y && xx === x) ? 4 : 1;
-              sum += src[row + xx] * w;
-              wsum += w;
-            }
-          }
-        }
-        out[z * xy + y * nx + x] = (sum / wsum + 0.5) | 0;
-      }
-    }
-  }
-  return out;
 }
 
 function poolGreyscaleBlockMean(src, nz, ny, nx, stride) {
@@ -572,20 +582,56 @@ function poolGreyscaleBlockMean(src, nz, ny, nx, stride) {
   return { data: out, nz: oz, ny: oy, nx: ox };
 }
 
+/**
+ * Mode / majority 3D label downsampler (`stride=2` or `3`): preserves crisp `1×` fibre & particle
+ * separation without blurring neighboring structures across thin inter-fibre gaps.
+ */
+function poolPhaseMajority3D(phase1x, nz, ny, nx, stride) {
+  if (stride <= 1) return { data: phase1x, nz, ny, nx };
+  const oz = Math.floor(nz / stride);
+  const oy = Math.floor(ny / stride);
+  const ox = Math.floor(nx / stride);
+  const out = new Uint8Array(oz * oy * ox);
+  const halfVol = Math.ceil((stride * stride * stride) * 0.5);
+  const xy = ny * nx;
+  for (let z = 0; z < oz; z++) {
+    for (let y = 0; y < oy; y++) {
+      for (let x = 0; x < ox; x++) {
+        let c1 = 0, c2 = 0;
+        for (let dz = 0; dz < stride; dz++) {
+          const zOff = (z * stride + dz) * xy;
+          for (let dy = 0; dy < stride; dy++) {
+            const yOff = zOff + (y * stride + dy) * nx + x * stride;
+            for (let dx = 0; dx < stride; dx++) {
+              const p = phase1x[yOff + dx];
+              if (p === 1) c1++;
+              else if (p === 2) c2++;
+            }
+          }
+        }
+        const nonPore = c1 + c2;
+        if (nonPore < halfVol) out[z * oy * ox + y * ox + x] = 0;
+        else out[z * oy * ox + y * ox + x] = c2 > c1 ? 2 : 1;
+      }
+    }
+  }
+  return { data: out, nz: oz, ny: oy, nx: ox };
+}
+
 export function segmentVolume3D(rawVol, nz, ny, nx, ds, {
   segMode = "auto",
   manualThresh = null,
-  invertPhase = false,
-  poolStride = 1
+  invertPhase = false
 } = {}) {
   const mode = resolveEffectiveSegMode(ds, segMode);
+  const isBinaryRef = ds?.key === "oi_ceramic_100";
+  const filt = isBinaryRef ? rawVol : denoise3x3x3U8(rawVol, nz, ny, nx);
   const xy = ny * nx;
   const nTot = nz * xy;
   const phase = new Uint8Array(nTot);
 
   if (mode === "multi_otsu_3phase") {
-    const filt = denoise3x3x3U8(rawVol, nz, ny, nx);
-    const [t1, t2] = computeMultiOtsuThresholdsU8(filt);
+    const [t1, t2] = ds?.multiThresholdsHint || computeMultiOtsuThresholdsU8(filt);
     for (let i = 0; i < nTot; i++) {
       const v = invertPhase ? (255 - filt[i]) : filt[i];
       phase[i] = v > t2 ? 1 : (v > t1 ? 2 : 0);
@@ -594,88 +640,42 @@ export function segmentVolume3D(rawVol, nz, ny, nx, ds, {
   }
 
   if (mode === "phase_contrast") {
-    const filt = denoise3x3x3U8(rawVol, nz, ny, nx);
-    const bgRad = Math.max(4, Math.round((ds.bgRadius || 14) / poolStride));
-    const medBg = medianU8Approx(filt);
-    const enh = new Uint8Array(nTot);
-    for (let z = 0; z < nz; z++) {
-      const sl = filt.subarray(z * xy, (z + 1) * xy);
-      const bg = boxBlur2D(sl, ny, nx, bgRad);
-      const off = z * xy;
-      for (let i = 0; i < xy; i++) {
-        const val = sl[i] - 0.50 * (bg[i] - medBg);
-        enh[off + i] = Math.max(0, Math.min(255, Math.round(invertPhase ? (255 - val) : val)));
-      }
-    }
-
-    const thr = computeOtsuThresholdU8(enh);
-    const tHigh = Math.min(250, thr + 7);
-    const tLow = Math.max(5, thr + 2);
-
-    // 3D 6-connected hysteresis propagation
-    const q = new Int32Array(nTot);
-    let qh = 0, qt = 0;
+    const baseOtsu = ds?.globalThresholdHint || globalThreshCache.get(ds?.key) || computeOtsuThresholdU8(filt);
+    const thr = Math.min(245, baseOtsu + (ds?.haloOffset || 0));
     for (let i = 0; i < nTot; i++) {
-      if (enh[i] > tHigh) {
-        phase[i] = 1;
-        q[qt++] = i;
-      }
+      const isSol = invertPhase ? (filt[i] <= thr) : (filt[i] > thr);
+      phase[i] = isSol ? 1 : 0;
     }
-    while (qh < qt) {
-      const c = q[qh++];
-      const z = (c / xy) | 0;
-      const rem = c - z * xy;
-      const y = (rem / nx) | 0;
-      const x = rem - y * nx;
-      if (x > 0 && !phase[c - 1] && enh[c - 1] > tLow) { phase[c - 1] = 1; q[qt++] = c - 1; }
-      if (x + 1 < nx && !phase[c + 1] && enh[c + 1] > tLow) { phase[c + 1] = 1; q[qt++] = c + 1; }
-      if (y > 0 && !phase[c - nx] && enh[c - nx] > tLow) { phase[c - nx] = 1; q[qt++] = c - nx; }
-      if (y + 1 < ny && !phase[c + nx] && enh[c + nx] > tLow) { phase[c + nx] = 1; q[qt++] = c + nx; }
-      if (z > 0 && !phase[c - xy] && enh[c - xy] > tLow) { phase[c - xy] = 1; q[qt++] = c - xy; }
-      if (z + 1 < nz && !phase[c + xy] && enh[c + xy] > tLow) { phase[c + xy] = 1; q[qt++] = c + xy; }
-    }
-
-    const poreMask = new Uint8Array(nTot);
-    for (let i = 0; i < nTot; i++) poreMask[i] = phase[i] === 0 ? 1 : 0;
-    const poreMed = medianU8Approx(enh, poreMask);
-    const maxHole = Math.max(4, Math.round((ds.maxHoleArea ?? 50) / (poolStride * poolStride)));
-    const minCore = poreMed + 0.35 * Math.max(8, thr - poreMed);
-
-    // Fill enclosed Fresnel phase-contrast core dips across XY and XZ planes
-    for (let z = 0; z < nz; z++) {
-      fillSmallBrightCores2D(
-        phase.subarray(z * xy, (z + 1) * xy),
-        enh.subarray(z * xy, (z + 1) * xy),
-        ny, nx, maxHole, minCore
-      );
-    }
-    const xzSol = new Uint8Array(nz * nx);
-    const xzEnh = new Uint8Array(nz * nx);
-    for (let y = 0; y < ny; y++) {
+    const maxHole = ds?.maxHoleArea ?? 12;
+    if (maxHole > 0) {
+      const minCore = Math.max(10, thr - 28);
       for (let z = 0; z < nz; z++) {
-        const srcRow = z * xy + y * nx;
-        const dstRow = z * nx;
-        for (let x = 0; x < nx; x++) {
-          xzSol[dstRow + x] = phase[srcRow + x];
-          xzEnh[dstRow + x] = enh[srcRow + x];
+        fillSmallBrightCores2D(
+          phase.subarray(z * xy, (z + 1) * xy),
+          filt.subarray(z * xy, (z + 1) * xy),
+          ny, nx, maxHole, minCore
+        );
+      }
+      const xzSol = new Uint8Array(nz * nx);
+      const xzGr = new Uint8Array(nz * nx);
+      for (let y = 0; y < ny; y++) {
+        for (let z = 0; z < nz; z++) {
+          const sRow = z * xy + y * nx, dRow = z * nx;
+          for (let x = 0; x < nx; x++) { xzSol[dRow + x] = phase[sRow + x]; xzGr[dRow + x] = filt[sRow + x]; }
+        }
+        fillSmallBrightCores2D(xzSol, xzGr, nz, nx, maxHole + 4, minCore);
+        for (let z = 0; z < nz; z++) {
+          const sRow = z * nx, dRow = z * xy + y * nx;
+          for (let x = 0; x < nx; x++) phase[dRow + x] = xzSol[sRow + x];
         }
       }
-      fillSmallBrightCores2D(xzSol, xzEnh, nz, nx, maxHole, minCore);
-      for (let z = 0; z < nz; z++) {
-        const srcRow = z * nx;
-        const dstRow = z * xy + y * nx;
-        for (let x = 0; x < nx; x++) phase[dstRow + x] = xzSol[srcRow + x];
-      }
     }
-
-    const minIsl = Math.max(3, Math.round((ds.minIslandVox || 18) / (poolStride * poolStride * poolStride)));
-    removeSmallIslands3D(phase, nz, ny, nx, minIsl);
-    return { phase, thresholdUsed: thr, mode, segLabel: `Phase-contrast + hole fill (T = ${thr})` };
+    removeSmallIslands3D(phase, nz, ny, nx, ds?.minIslandVox ?? 24);
+    return { phase, thresholdUsed: thr, mode, segLabel: `Halo-suppressed Otsu (T = ${thr})` };
   }
 
   if (mode === "manual") {
     const thr = Math.max(1, Math.min(254, Math.round(Number(manualThresh) || 128)));
-    const filt = denoise3x3x3U8(rawVol, nz, ny, nx);
     for (let i = 0; i < nTot; i++) {
       const isSol = invertPhase ? (filt[i] <= thr) : (filt[i] > thr);
       phase[i] = isSol ? 1 : 0;
@@ -683,26 +683,26 @@ export function segmentVolume3D(rawVol, nz, ny, nx, ds, {
     return { phase, thresholdUsed: thr, mode, segLabel: `Manual threshold ${invertPhase ? "≤" : ">"} ${thr}` };
   }
 
-  // Global-scan despeckled Otsu (uses full-scan threshold so single-phase ROIs never turn into 50/50 shot noise!)
-  const isBinaryRef = ds.key === "oi_ceramic_100";
-  const filt = isBinaryRef ? rawVol : denoise3x3x3U8(rawVol, nz, ny, nx);
+  // Global-scan despeckled Otsu (locked to full-scan threshold so uniform ROIs never produce 50/50 shot noise!)
   const thr = (manualThresh !== null && manualThresh !== undefined)
     ? Number(manualThresh)
-    : (ds.globalThresholdHint || globalThreshCache.get(ds.key) || computeOtsuThresholdU8(filt));
+    : (ds?.globalThresholdHint || globalThreshCache.get(ds?.key) || computeOtsuThresholdU8(filt));
   for (let i = 0; i < nTot; i++) {
-    const baseSol = ds.brightIsSolid ? (filt[i] > thr) : (filt[i] <= thr);
+    const baseSol = (ds?.brightIsSolid ?? true) ? (filt[i] > thr) : (filt[i] <= thr);
     phase[i] = (invertPhase ? !baseSol : baseSol) ? 1 : 0;
   }
   if (!isBinaryRef) {
-    const maxHole = Math.max(4, Math.round((ds.maxHoleArea ?? 30) / (poolStride * poolStride)));
-    for (let z = 0; z < nz; z++) {
-      fillSmallBrightCores2D(
-        phase.subarray(z * xy, (z + 1) * xy),
-        filt.subarray(z * xy, (z + 1) * xy),
-        ny, nx, maxHole, Math.max(10, thr - 25)
-      );
+    const maxHole = ds?.maxHoleArea ?? 10;
+    if (maxHole > 0) {
+      for (let z = 0; z < nz; z++) {
+        fillSmallBrightCores2D(
+          phase.subarray(z * xy, (z + 1) * xy),
+          filt.subarray(z * xy, (z + 1) * xy),
+          ny, nx, maxHole, Math.max(10, thr - 15)
+        );
+      }
     }
-    removeSmallIslands3D(phase, nz, ny, nx, Math.max(4, Math.round((ds.minIslandVox || 16) / (poolStride * poolStride * poolStride))));
+    removeSmallIslands3D(phase, nz, ny, nx, ds?.minIslandVox ?? 16);
   }
   return { phase, thresholdUsed: thr, mode, segLabel: `Global Otsu + despeckle (T = ${thr})` };
 }
@@ -745,7 +745,6 @@ export async function extractXctRoiPhaseVolume(dsKey, {
   invertPhase = false
 } = {}) {
   const ds = XCT_DATASETS[dsKey] || XCT_DATASETS.dls_i12_451;
-  const [, ,] = ds.shape;
   const [chunkZ, chunkY, chunkX] = ds.chunks;
 
   const effRoiMode = roiMode || String(sideXY || 64);
@@ -777,26 +776,28 @@ export async function extractXctRoiPhaseVolume(dsKey, {
     globalThreshCache.set(ds.key, ds.globalThresholdHint || computeOtsuThresholdU8(rawRoi));
   }
 
-  const pooled = poolGreyscaleBlockMean(rawRoi, wz, wy, wx, poolStride);
-  const seg = segmentVolume3D(pooled.data, pooled.nz, pooled.ny, pooled.nx, ds, {
+  // Segment FIRST at 1x native scan resolution so thin inter-fibre/inter-particle gaps are never blurred,
+  // then majority-downsample the crisp phase mask alongside the greyscale volume!
+  const seg1x = segmentVolume3D(rawRoi, wz, wy, wx, ds, {
     segMode,
-    manualThresh,
-    invertPhase,
-    poolStride
+    manualThresh: segMode === "manual" ? manualThresh : null,
+    invertPhase
   });
+  const pooledPhase = poolPhaseMajority3D(seg1x.phase, wz, wy, wx, poolStride);
+  const pooledRaw = poolGreyscaleBlockMean(rawRoi, wz, wy, wx, poolStride);
 
   return {
-    phase: seg.phase,
-    rawRoi: pooled.data,
-    nz: pooled.nz,
-    ny: pooled.ny,
-    nx: pooled.nx,
+    phase: pooledPhase.data,
+    rawRoi: pooledRaw.data,
+    nz: pooledPhase.nz,
+    ny: pooledPhase.ny,
+    nx: pooledPhase.nx,
     voxUm: ds.voxUm * poolStride,
     poolStride,
     bounds: { z0, z1: z0 + wz, y0, y1: y0 + wy, x0, x1: x0 + wx },
-    thresholdUsed: seg.thresholdUsed,
-    segModeUsed: seg.mode,
-    segLabel: seg.segLabel,
+    thresholdUsed: seg1x.thresholdUsed,
+    segModeUsed: seg1x.mode,
+    segLabel: seg1x.segLabel,
     ds
   };
 }

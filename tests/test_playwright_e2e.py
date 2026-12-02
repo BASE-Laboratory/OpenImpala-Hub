@@ -209,7 +209,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.6.3 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
+            assert "Hub 0.6.4 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
 
             # Verify VRFB default boot has zero Li-ion C-rate / GPa / BPX labels (including in SMS mechanics card!)
             page.wait_for_function(
@@ -313,7 +313,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
                 timeout=20000,
             )
             eps_i12, tau_i12 = _read_eps_and_tau()
-            assert 60.0 <= eps_i12 <= 67.0 and 1.45 <= tau_i12 <= 1.68
+            assert 66.0 <= eps_i12 <= 73.0 and 1.42 <= tau_i12 <= 1.62
 
             # Verify 3D View (solid, volumetric flux + cutoff/ghost sliders, 3D stress), mouse orbit, AND 3440x1440 ultrawide layout
             page.locator("#top-nav [data-tab='view3d']").click()
@@ -374,7 +374,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             assert "with oi.Session():" in py_code and "read_tiff_stack" not in py_code
             page.locator("#btn-close-modal").click()
 
-            # Verify Real XCT live segmentation preview & 3-phase NMC Cathode Nano-CT solve
+            # Verify Real XCT live segmentation preview & 3-phase NMC Cathode Nano-CT solve stays on XY slice!
             page.locator("#top-nav [data-tab='explore']").click()
             page.locator("#source-bar [data-src='xray']").click()
             page.locator("#xray-ds").select_option("nmc_cathode_nanoct")
@@ -384,7 +384,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             page.locator("#btn-sim-roi").click()
             page.wait_for_function(
-                "() => !document.querySelector('#btn-sim-roi').disabled && document.querySelector('#results-table')?.innerText.includes('binder;')",
+                "() => !document.querySelector('#btn-sim-roi').disabled && document.querySelector('#results-table')?.innerText.includes('binder;') && document.querySelector('#slice-cap-left')?.innerText.includes('XY slice')",
                 timeout=25000,
             )
             eps_nmc, tau_nmc = _read_eps_and_tau()
