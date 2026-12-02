@@ -140,6 +140,8 @@ class SolveSpec:
     directions: tuple[DirectionName, ...] = ("x", "y", "z")
     solver: Literal["mlmg", "hypre", "scipy"] = "mlmg"
     compute_homogenisation: bool = False
+    compute_electrode_tortuosity: bool = False
+    electrode_inlet: Literal["lo", "hi"] = "lo"
     compute_solid_wiring: bool = True
     compute_rev_study: bool = False
     compute_morphology: bool = True
@@ -158,6 +160,12 @@ class SolveSpec:
             if d not in ("x", "y", "z"):
                 raise ValueError(f"Unsupported direction {d!r}; expected 'x', 'y', or 'z'.")
         object.__setattr__(self, "directions", dirs)
+        inlet_norm = str(self.electrode_inlet).strip().lower()
+        if inlet_norm not in ("lo", "hi"):
+            raise ValueError(
+                f"Unsupported electrode_inlet {self.electrode_inlet!r}; expected 'lo' or 'hi'."
+            )
+        object.__setattr__(self, "electrode_inlet", inlet_norm)
         object.__setattr__(self, "solid_phases", tuple(int(p) for p in self.solid_phases))
         object.__setattr__(self, "r_cell_weights", _normalize_3f(self.r_cell_weights))
         object.__setattr__(self, "sigma_over_kappa_bulk", float(self.sigma_over_kappa_bulk))
@@ -209,6 +217,9 @@ class AxisTransportSummary:
     solver_converged: bool
     iterations: int
     residual_norm: float
+    electrode_tortuosity: float | None = None
+    open_volume_fraction: float | None = None
+    dead_end_volume_fraction: float | None = None
 
 
 @dataclass(frozen=True)

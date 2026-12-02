@@ -157,4 +157,50 @@ def test_bundled_xct_stores_pass_radial_ring_gate_and_cathode_percolates() -> No
     assert largest_frac > 0.96, f"Expected contact-jammed cathode skeleton >96% connected, got {largest_frac:.3f}"
 
 
+def test_v54_electrode_tortuosity_blind_pores_and_asymmetry() -> None:
+    """OpenImpala v5.4 electrode_tortuosity must resolve blind separator pores and orientation asymmetry."""
+    # Blind pores open to separator z=0..9, blocked by solid wall at z=10..11
+    arr = np.ones((12, 8, 8), dtype=np.int32)
+    arr[:10, :4, :4] = 0
+    vol = Volume.from_array(arr, voxel_size_um=1.0)
 
+    run_lo = run_transport_pipeline(
+        MicrostructureSpec(source_kind="open_cube", shape=(12, 8, 8), voxel_size_um=(1.0, 1.0, 1.0)),
+        SolveSpec(
+            directions=("z",),
+            conducting_phase=0,
+            solid_phases=(1,),
+            field_direction="z",
+            solver="mlmg",
+            compute_electrode_tortuosity=True,
+            electrode_inlet="lo",
+            compute_solid_wiring=False,
+            return_fields=False,
+        ),
+        existing_volume=vol,
+    )
+    dz = run_lo.summary.directional["z"]
+    assert dz.percolates is False
+    assert dz.tortuosity is None
+    assert dz.electrode_tortuosity is not None and dz.electrode_tortuosity > 0.0
+    assert dz.open_volume_fraction == pytest.approx(float(np.mean(arr == 0)), abs=1e-6)
+    assert dz.dead_end_volume_fraction == pytest.approx(dz.open_volume_fraction, abs=1e-6)
+
+    run_hi = run_transport_pipeline(
+        MicrostructureSpec(source_kind="open_cube", shape=(12, 8, 8), voxel_size_um=(1.0, 1.0, 1.0)),
+        SolveSpec(
+            directions=("z",),
+            conducting_phase=0,
+            solid_phases=(1,),
+            field_direction="z",
+            solver="scipy",
+            compute_electrode_tortuosity=True,
+            electrode_inlet="hi",
+            compute_solid_wiring=False,
+            return_fields=False,
+        ),
+        existing_volume=vol,
+    )
+    dz_hi = run_hi.summary.directional["z"]
+    assert dz_hi.electrode_tortuosity is None
+    assert dz_hi.open_volume_fraction == 0.0
