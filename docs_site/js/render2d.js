@@ -148,6 +148,7 @@ export function renderSimulatedSlice2D(canvas, run, {
 
   const field2d = new Float32Array(ph * pw);
   const phase2d = new Uint8Array(ph * pw);
+  const raw2d = run.rawVol ? new Uint8Array(ph * pw) : null;
   const phi2d = new Float32Array(ph * pw);
   const flux2d = new Float32Array(ph * pw);
   const vm2d = run.mechanics?.vmMpa ? new Float32Array(ph * pw) : null;
@@ -168,6 +169,7 @@ export function renderSimulatedSlice2D(canvas, run, {
       const idx2 = r * pw + col;
       const p = run.phase[idx3];
       phase2d[idx2] = p;
+      if (raw2d) raw2d[idx2] = run.rawVol[idx3];
       phi2d[idx2] = run.phi[idx3];
       flux2d[idx2] = run.flux[idx3];
       if (vm2d) vm2d[idx2] = run.mechanics.vmMpa[idx3];
@@ -325,6 +327,28 @@ export function renderSimulatedSlice2D(canvas, run, {
       } else {
         if (isStressMode && pNear > 0) {
           [cr, cg, cb] = cmapRGB(Math.pow(field2d[iNear] / vmax, 0.85), "inferno");
+        } else if (raw2d && pNear > 0 && layerMode !== "phase") {
+          const rawVal = raw2d[i00] * w00 + raw2d[i01] * w01 + raw2d[i10] * w10 + raw2d[i11] * w11;
+          const lum = Math.max(48, Math.min(246, Math.round(52 + 0.78 * rawVal)));
+          if (pNear === 1) {
+            cr = lum; cg = Math.min(252, lum + 3); cb = Math.min(255, lum + 7);
+          } else {
+            cr = Math.round(0.55 * lum + 24);
+            cg = Math.round(0.55 * lum + 95);
+            cb = Math.round(0.55 * lum + 128);
+          }
+          // Crisp 1-px screen-space phase contour matching Raw X-ray scan live contour!
+          const gxL = Math.max(0, Math.min(pw - 1, Math.round(((px - 0.5) / dw) * pw - 0.5)));
+          const gxR = Math.max(0, Math.min(pw - 1, Math.round(((px + 1.5) / dw) * pw - 0.5)));
+          const gyU = Math.max(0, Math.min(ph - 1, Math.round(((py - 0.5) / dh) * ph - 0.5)));
+          const gyD = Math.max(0, Math.min(ph - 1, Math.round(((py + 1.5) / dh) * ph - 0.5)));
+          const pL = phase2d[rNear * pw + gxL], pR = phase2d[rNear * pw + gxR];
+          const pU = phase2d[gyU * pw + cNear], pD = phase2d[gyD * pw + cNear];
+          if (pL === 0 || pR === 0 || pU === 0 || pD === 0) {
+            cr = 34; cg = 211; cb = 238;
+          } else if (pNear === 1 && (pL === 2 || pR === 2 || pU === 2 || pD === 2)) {
+            cr = 251; cg = 191; cb = 36;
+          }
         } else if (pNear === 1) {
           cr = 192; cg = 200; cb = 212;
         } else if (pNear === 2) {
