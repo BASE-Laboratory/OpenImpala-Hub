@@ -150,6 +150,8 @@ export function renderSimulatedSlice2D(canvas, run, {
   const phase2d = new Uint8Array(ph * pw);
   const phi2d = new Float32Array(ph * pw);
   const flux2d = new Float32Array(ph * pw);
+  const sdf2d = run.sdf ? new Float32Array(ph * pw) : null;
+  const sdfAct2d = run.sdfActive ? new Float32Array(ph * pw) : sdf2d;
 
   let vmax = 1.5;
   const fluxSample = [];
@@ -165,6 +167,8 @@ export function renderSimulatedSlice2D(canvas, run, {
       phase2d[idx2] = p;
       phi2d[idx2] = run.phi[idx3];
       flux2d[idx2] = run.flux[idx3];
+      if (sdf2d) sdf2d[idx2] = run.sdf[idx3];
+      if (run.sdfActive && sdfAct2d) sdfAct2d[idx2] = run.sdfActive[idx3];
       const fv = layerMode === "flux" ? run.flux[idx3] : run.phi[idx3];
       field2d[idx2] = fv;
       if (layerMode === "flux" && p !== 1 && fv > 0) fluxSample.push(fv);
@@ -173,6 +177,38 @@ export function renderSimulatedSlice2D(canvas, run, {
   if (layerMode === "flux" && fluxSample.length > 8) {
     fluxSample.sort((a, b) => a - b);
     vmax = Math.max(1.25, fluxSample[Math.min(fluxSample.length - 1, Math.floor(fluxSample.length * 0.992))]);
+  }
+
+  // Extrapolate pore scalar field 2 cells into solid/blocking-binder so bilinear sampling at sdf = 0 has zero artificial 0-flux halo
+  const extrapField = new Float32Array(field2d);
+  const validMask = new Uint8Array(ph * pw);
+  for (let i = 0; i < ph * pw; i++) {
+    validMask[i] = (phase2d[i] === 0 || (phase2d[i] === 2 && run.cbdDiffusivity > 0.01)) ? 1 : 0;
+  }
+  for (let ring = 0; ring < 2; ring++) {
+    const nextField = new Float32Array(extrapField);
+    const nextMask = new Uint8Array(validMask);
+    for (let r = 0; r < ph; r++) {
+      for (let col = 0; col < pw; col++) {
+        const idx = r * pw + col;
+        if (validMask[idx]) continue;
+        let s = 0.0, cnt = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+          const rr = r + dr; if (rr < 0 || rr >= ph) continue;
+          for (let dc = -1; dc <= 1; dc++) {
+            const cc = col + dc; if (cc < 0 || cc >= pw) continue;
+            const nb = rr * pw + cc;
+            if (validMask[nb]) { s += extrapField[nb]; cnt++; }
+          }
+        }
+        if (cnt > 0) {
+          nextField[idx] = s / cnt;
+          nextMask[idx] = 1;
+        }
+      }
+    }
+    extrapField.set(nextField);
+    validMask.set(nextMask);
   }
 
   const cbarReserve = 70;
@@ -192,6 +228,8 @@ export function renderSimulatedSlice2D(canvas, run, {
   const data = img.data;
 
   const cmapName = layerMode === "flux" ? "magma" : "viridis";
+  const aaWidth = Math.max(0.13, (pw / Math.max(1, dw)) * 1.20);
+  const useSubvoxelSdf = Boolean(smoothPores && sdf2d);
 
   for (let py = 0; py < dh; py++) {
     const gy = ((py + 0.5) / dh) * ph - 0.5;
@@ -211,45 +249,68 @@ export function renderSimulatedSlice2D(canvas, run, {
       const pNear = phase2d[iNear];
       const outOff = (py * dw + px) * 4;
 
-      if (pNear === 1) {
-        const pUp = phase2d[Math.max(0, rNear - 1) * pw + cNear];
-        const pDn = phase2d[Math.min(ph - 1, rNear + 1) * pw + cNear];
-        const pLf = phase2d[rNear * pw + Math.max(0, cNear - 1)];
-        const pRt = phase2d[rNear * pw + Math.min(pw - 1, cNear + 1)];
-        const bevel = ((pUp === 0 ? 1 : 0) + (pLf === 0 ? 1 : 0)) * 16 - ((pDn === 0 ? 1 : 0) + (pRt === 0 ? 1 : 0)) * 14;
-        data[outOff]     = Math.max(145, Math.min(242, 198 + bevel));
-        data[outOff + 1] = Math.max(155, Math.min(246, 207 + bevel));
-        data[outOff + 2] = Math.max(168, Math.min(252, 220 + bevel));
-        data[outOff + 3] = 255;
-      } else if (pNear === 2 && (layerMode === "phase" || run.cbdDiffusivity <= 0.01)) {
-        data[outOff] = 56; data[outOff + 1] = 189; data[outOff + 2] = 248; data[outOff + 3] = 255;
-      } else if (layerMode === "phase") {
-        data[outOff] = 13; data[outOff + 1] = 17; data[outOff + 2] = 26; data[outOff + 3] = 255;
-      } else {
-        let val = field2d[iNear];
-        if (smoothPores) {
-          const idxs = [r0 * pw + c0, r0 * pw + c1, r1 * pw + c0, r1 * pw + c1];
-          const wts = [(1 - fy) * (1 - fx), (1 - fy) * fx, fy * (1 - fx), fy * fx];
-          let vSum = 0.0, wSum = 0.0;
-          for (let k = 0; k < 4; k++) {
-            if (phase2d[idxs[k]] === 0 || (phase2d[idxs[k]] === 2 && run.cbdDiffusivity > 0.01)) {
-              vSum += field2d[idxs[k]] * wts[k];
-              wSum += wts[k];
-            }
-          }
-          if (wSum > 1e-5) val = vSum / wSum;
-        }
+      const i00 = r0 * pw + c0, i01 = r0 * pw + c1, i10 = r1 * pw + c0, i11 = r1 * pw + c1;
+      const w00 = (1 - fy) * (1 - fx), w01 = (1 - fy) * fx, w10 = fy * (1 - fx), w11 = fy * fx;
+
+      // 1. Open electrolyte pore base layer
+      let cr = 13, cg = 17, cb = 26;
+      if (layerMode !== "phase") {
+        const val = smoothPores
+          ? (extrapField[i00] * w00 + extrapField[i01] * w01 + extrapField[i10] * w10 + extrapField[i11] * w11)
+          : field2d[iNear];
         const norm = layerMode === "flux" ? val / vmax : val;
-        const [cr, cg, cb] = cmapRGB(norm, cmapName);
-        if (pNear === 2) {
-          data[outOff]     = Math.round(cr * 0.62 + 56 * 0.38);
-          data[outOff + 1] = Math.round(cg * 0.62 + 189 * 0.38);
-          data[outOff + 2] = Math.round(cb * 0.62 + 248 * 0.38);
-        } else {
-          data[outOff] = cr; data[outOff + 1] = cg; data[outOff + 2] = cb;
-        }
-        data[outOff + 3] = 255;
+        [cr, cg, cb] = cmapRGB(norm, cmapName);
       }
+
+      // Non-periodic synchrotron detector micro-speckle (zero diagonal stripes!)
+      const hBits = Math.imul(px ^ Math.imul(py, 374761393), 668265263) >>> 0;
+      const detNoise = (((hBits ^ (hBits >>> 13)) & 255) / 255.0 - 0.5) * 7.0;
+
+      if (useSubvoxelSdf) {
+        const sTot = sdf2d[i00] * w00 + sdf2d[i01] * w01 + sdf2d[i10] * w10 + sdf2d[i11] * w11;
+        const sAct = sdfAct2d[i00] * w00 + sdfAct2d[i01] * w01 + sdfAct2d[i10] * w10 + sdfAct2d[i11] * w11;
+
+        // 2. Smooth concave meniscus carbon-binder bridge (where sTot <= 0 before sAct <= 0)
+        if (run.sdfActive) {
+          const totAlpha = Math.max(0.0, Math.min(1.0, 0.5 - sTot / aaWidth));
+          if (totAlpha > 0.004) {
+            const br = Math.max(24, Math.min(82, Math.round(44 + detNoise * 1.1)));
+            const bg = Math.max(125, Math.min(205, Math.round(168 + detNoise * 1.2)));
+            const bb = Math.max(175, Math.min(248, Math.round(224 + detNoise * 1.2)));
+            const blendBnd = (layerMode !== "phase" && run.cbdDiffusivity > 0.01) ? 0.45 * totAlpha : totAlpha;
+            cr = Math.round(cr * (1 - blendBnd) + br * blendBnd);
+            cg = Math.round(cg * (1 - blendBnd) + bg * blendBnd);
+            cb = Math.round(cb * (1 - blendBnd) + bb * blendBnd);
+          }
+        } else if (!run.sdfActive && pNear === 2) {
+          cr = 48; cg = 172; cb = 228;
+        }
+
+        // 3. Smooth primary active particle / carbon fibre (sAct <= 0) with Fresnel rim + grain-boundary seam
+        const actAlpha = Math.max(0.0, Math.min(1.0, 0.5 - sAct / aaWidth));
+        if (actAlpha > 0.004) {
+          const depth = Math.min(1.0, Math.max(0.0, -sAct / 1.50));
+          const fresnelRim = Math.exp(-Math.pow((sAct + 0.16) / 0.24, 2)) * 19.0;
+          // Darken inter-particle ceramic contact seams where sAct was clamped near -0.12 deep inside solid
+          const isContactSeam = (sTot < -0.55 && sAct > -0.26) ? -28.0 * Math.max(0.0, 1.0 - Math.abs(sAct + 0.14) / 0.14) : 0.0;
+          const baseLum = 174.0 + 22.0 * depth + fresnelRim + isContactSeam + detNoise;
+          const sr = Math.max(118, Math.min(244, Math.round(baseLum)));
+          const sg = Math.max(124, Math.min(248, Math.round(baseLum + 5)));
+          const sb = Math.max(132, Math.min(253, Math.round(baseLum + 11)));
+          cr = Math.round(cr * (1 - actAlpha) + sr * actAlpha);
+          cg = Math.round(cg * (1 - actAlpha) + sg * actAlpha);
+          cb = Math.round(cb * (1 - actAlpha) + sb * actAlpha);
+        }
+      } else {
+        // Raw discrete FV cell mode (when Smooth contours & field is unchecked)
+        if (pNear === 1) { cr = 192; cg = 200; cb = 212; }
+        else if (pNear === 2) { cr = 52; cg = 176; cb = 232; }
+      }
+
+      data[outOff] = cr;
+      data[outOff + 1] = cg;
+      data[outOff + 2] = cb;
+      data[outOff + 3] = 255;
     }
   }
   oc.putImageData(img, 0, 0);

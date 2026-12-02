@@ -248,6 +248,9 @@ html[data-theme="dark"] .hub-brand img {
 
 .hub-stage {
   flex: 1;
+  width: 100%;
+  max-width: 1648px;
+  margin: 0 auto;
   padding: 20px 34px 28px;
   display: grid;
   grid-template-columns: 304px minmax(0, 1fr) 400px;

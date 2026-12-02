@@ -1,5 +1,5 @@
 /**
- * Main controller for The OpenImpala Hub (`Hub 0.6.0 · OpenImpala 5.2.0`).
+ * Main controller for The OpenImpala Hub (`Hub 0.6.1 · OpenImpala 5.2.0`).
  * Coordinates the off-thread Web Worker 3D solver, synchrotron OME-Zarr streaming,
  * material-locked VRFB vs Li-ion electrochemistry, pre-seeded comparison runs,
  * quantitative validation suite, and verified OpenImpala 5.2 Python / JSON exports.
@@ -816,6 +816,7 @@ async function ensureFeltReferenceRuns() {
   if (state.history.filter((r) => r.clampingKpa !== null).length >= 3) return;
   if (refSweepPromise) return refSweepPromise;
   refSweepPromise = (async () => {
+    const defaultFeltVox = autoVoxelSizeUm("felt", 10.6);
     for (const kv of [45, 451]) {
       if (state.history.some((r) => r.clampingKpa === kv)) continue;
       const bgRun = await runSolverJob({
@@ -825,7 +826,7 @@ async function ensureFeltReferenceRuns() {
         materialClass: "felt",
         genKind: "felt",
         nz: 64, ny: 64, nx: 64,
-        voxUm: 1.30,
+        voxUm: defaultFeltVox,
         clampingKpa: kv,
         porosity: 0.892,
         featureUm: 10.6,
@@ -1298,7 +1299,8 @@ async function boot() {
   await syncXrayControlsToDataset();
   bindEvents();
 
-  // 1. Solve primary 195 kPa calibrated carbon felt immediately for fast initial paint
+    // 1. Solve primary 195 kPa calibrated carbon felt immediately for fast initial paint
+  const defaultFeltVox = autoVoxelSizeUm("felt", 10.6);
   const bootRun = await runSolverJob({
     id: "gen_felt_64_195_10.6_42",
     label: "Carbon Felt · 195 kPa",
@@ -1306,7 +1308,7 @@ async function boot() {
     materialClass: "felt",
     genKind: "felt",
     nz: 64, ny: 64, nx: 64,
-    voxUm: 1.30,
+    voxUm: defaultFeltVox,
     clampingKpa: 195,
     porosity: 0.892,
     featureUm: 10.6,
