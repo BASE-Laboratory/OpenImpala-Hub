@@ -206,12 +206,34 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.6.1 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
+            assert "Hub 0.6.2 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
 
-            # Verify VRFB default boot has zero Li-ion C-rate / GPa / BPX labels
+            # Verify VRFB default boot has zero Li-ion C-rate / GPa / BPX labels (including in SMS mechanics card!)
+            page.wait_for_function(
+                "() => document.querySelector('#mechanics-table')?.innerText.includes('Relative network stiffness')",
+                timeout=20000,
+            )
+            mech_felt_txt = page.locator("#mechanics-table").inner_text()
+            assert "MPa" in mech_felt_txt and "GPa" not in mech_felt_txt
             ana_txt = page.locator("#analytic-table").inner_text()
             assert "Ω·cm²" in ana_txt and "GPa" not in ana_txt and "fast-charge" not in ana_txt.lower()
             assert page.locator("#btn-export-json").inner_text() == "Export metrics (.json)"
+
+            # Verify 2D SMS von Mises stress layer renders cleanly
+            page.locator("[data-layer='stress']").click()
+            non_black_stress = page.evaluate(
+                """() => {
+                    const c = document.getElementById('slice-canvas');
+                    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                    let lit = 0;
+                    for (let i = 0; i < d.length; i += 16) {
+                        if (d[i] + d[i+1] + d[i+2] > 30) lit++;
+                    }
+                    return lit / (d.length / 16);
+                }"""
+            )
+            assert non_black_stress > 0.08
+            page.locator("[data-layer='flux']").click()
 
             non_black = page.evaluate(
                 """() => {
@@ -262,11 +284,17 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             assert eps_45 > eps_195 > eps_451
             assert tau_45 < tau_195 < tau_451
 
-            # Switch to Li-ion cathode: verify BPX button & 4C rate capability activate cleanly
+            # Switch to Li-ion cathode: verify BPX button, 4C rate capability, AND SMS GPa modulus activate cleanly
             page.locator("#gen-kind").select_option("cathode")
             page.wait_for_function("() => document.querySelector('#sample-subtitle')?.innerText.includes('Cathode')", timeout=20000)
             assert page.locator("#btn-export-json").inner_text() == "Export BPX (.json)"
-            assert "Accessible capacity at 4C" in page.locator("#analytic-table").inner_text()
+            ana_cat_txt = page.locator("#analytic-table").inner_text()
+            assert "Accessible capacity at 4C" in ana_cat_txt and "NaN" not in ana_cat_txt
+            page.wait_for_function(
+                "() => document.querySelector('#mechanics-table')?.innerText.includes('GPa')",
+                timeout=20000,
+            )
+            assert "NaN" not in page.locator("#mechanics-table").inner_text()
 
             # Verify Validation suite: parallel_channels (50% pore, tau_Z = 1.000 PASS) & DLS I12 reference check
             page.locator("#top-nav [data-tab='validation']").click()
@@ -284,8 +312,21 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             eps_i12, tau_i12 = _read_eps_and_tau()
             assert 59.0 <= eps_i12 <= 65.0 and 1.45 <= tau_i12 <= 1.72
 
-            # Verify 3D View, mouse orbit, AND 3440x1440 ultrawide non-stretching layout
+            # Verify 3D View (solid, volumetric flux + cutoff/ghost sliders, 3D stress), mouse orbit, AND 3440x1440 ultrawide layout
             page.locator("#top-nav [data-tab='view3d']").click()
+            page.locator("[data-mode3d='flux']").click()
+            assert not page.locator("#wrap-3d-cutoff").evaluate("el => el.classList.contains('hidden')")
+            assert not page.locator("#wrap-3d-ghost").evaluate("el => el.classList.contains('hidden')")
+            page.locator("#inp-3d-cutoff").fill("55")
+            page.locator("#inp-3d-cutoff").dispatch_event("input")
+            assert page.locator("#val-3d-cutoff").inner_text() == "55%"
+
+            page.locator("[data-mode3d='stress']").click()
+            page.wait_for_function(
+                "() => document.querySelector('#cap-3d-left')?.innerText.includes('von Mises stress')",
+                timeout=20000,
+            )
+
             box3d = page.locator("#canvas-3d").bounding_box()
             assert box3d is not None
             page.mouse.move(box3d["x"] + 200, box3d["y"] + 200)

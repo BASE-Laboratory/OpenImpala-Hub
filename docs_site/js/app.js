@@ -1,11 +1,11 @@
 /**
- * Main controller for The OpenImpala Hub (`Hub 0.6.1 · OpenImpala 5.2.0`).
- * Coordinates the off-thread Web Worker 3D solver, synchrotron OME-Zarr streaming,
- * material-locked VRFB vs Li-ion electrochemistry, pre-seeded comparison runs,
- * quantitative validation suite, and verified OpenImpala 5.2 Python / JSON exports.
+ * Main controller for The OpenImpala Hub (`Hub 0.6.2 · OpenImpala 5.2.0`).
+ * Coordinates the off-thread Web Worker 3D transport + `SMS` mechanics solvers,
+ * synchrotron OME-Zarr streaming, material-locked VRFB vs Li-ion electrochemistry,
+ * volumetric 3D Beer–Lambert flux ray-marching, and verified Python / JSON exports.
  */
 
-import { executePipelineSync } from "./worker_engine.js";
+import { executePipelineSync, executeSmsOnlySync } from "./worker_engine.js";
 import { autoVoxelSizeUm } from "./generators.js";
 import {
   XCT_DATASETS,
@@ -35,15 +35,18 @@ const state = {
   sourceMode: "generate",   // "generate" | "xray" | "upload"
   dispMode: "sim",          // "sim" | "xray"
   planeMode: "xz",          // "xz" | "yz" | "xy"
-  layerMode: "flux",        // "flux" | "phi" | "phase"
+  layerMode: "flux",        // "flux" | "phi" | "stress" | "phase"
   smoothPores: true,
   showZoomRoi: true,
   cmpMode: "sim",           // "sim" | "raw"
-  mode3d: "solid",          // "solid" | "flux" | "pores"
+  mode3d: "solid",          // "solid" | "flux" | "stress" | "pores"
   az3d: 38,
   el3d: 26,
   zoom3d: 1.0,
   clip3d: 82,
+  fluxCutoff3d: 45,
+  solidGhost3d: 26,
+  includeSms: true,
   dragging3d: false,
   dragLastX: 0,
   dragLastY: 0,
@@ -122,6 +125,74 @@ async function runSolverJob(job, onProgress = null) {
   return executePipelineSync(job, onProgress);
 }
 
+async function runSmsOnlyJob(smsJob, onProgress = null) {
+  if (solverWorker && !workerReady && workerReadyPromise) {
+    await workerReadyPromise;
+  }
+  if (solverWorker && workerReady) {
+    const reqId = ++workerReqSeq;
+    return new Promise((resolve, reject) => {
+      pendingWorkerReqs.set(reqId, { resolve, reject, onProgress });
+      const transfer = smsJob.phase ? [smsJob.phase.buffer] : [];
+      solverWorker.postMessage({ reqId, smsOnly: true, job: smsJob }, transfer);
+    });
+  }
+  await new Promise((r) => setTimeout(r, 12));
+  return executeSmsOnlySync(smsJob, onProgress);
+}
+
+function formatRunTelemetry(run) {
+  const smsBit = run.mechanics
+    ? ` · SMS MAC (${run.mechanics.nx}×${run.mechanics.ny}×${run.mechanics.nz}, ${run.mechanics.solveMs} ms)`
+    : "";
+  return (
+    `Solver: 2-level Multigrid + Red–Black SOR (${run.nx}×${run.ny}×${run.nz} @ ${run.voxUm.toFixed(2)} µm/px, ${run.solveMs} ms)${smsBit} · ` +
+    `Z sweeps: ${run.pcgItersZ} (flux balance |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%) · Source: ${run.provenance}`
+  );
+}
+
+async function ensureSmsForRun(run) {
+  if (!run || run.porosity >= 0.999) return null;
+  if (run.mechanics) return run.mechanics;
+  if (run._smsPromise) return run._smsPromise;
+
+  run._smsPending = true;
+  if (state.activeRun === run) renderSummaryTables();
+
+  const phaseCopy = new Uint8Array(run.phase);
+  run._smsPromise = runSmsOnlyJob({
+    phase: phaseCopy,
+    nz: run.nz,
+    ny: run.ny,
+    nx: run.nx,
+    voxUm: run.voxUm,
+    materialClass: run.materialClass,
+    clampingKpa: run.clampingKpa,
+    chemistryKey: run.chemistryKey
+  }).then((mech) => {
+    run.mechanics = mech;
+    run._smsPending = false;
+    delete run._smsPromise;
+    if (state.activeRun === run) {
+      state.lastTelemetry = formatRunTelemetry(run);
+      renderSummaryTables();
+      if (state.dispMode === "sim") {
+        const techEl = document.getElementById("tech-readout");
+        if (techEl) techEl.textContent = state.lastTelemetry;
+      }
+      if (state.layerMode === "stress") renderPrimaryViewport();
+      if (state.tab === "view3d" && state.mode3d === "stress") render3DTab();
+    }
+    return mech;
+  }).catch(() => {
+    run._smsPending = false;
+    delete run._smsPromise;
+    return null;
+  });
+
+  return run._smsPromise;
+}
+
 async function withBusyButton(btn, busyLabel, fn) {
   if (!btn) return fn(() => {});
   const orig = btn.textContent;
@@ -143,9 +214,7 @@ function recordRun(run, { setActive = true } = {}) {
   if (state.history.length > 24) state.history.shift();
   if (setActive) {
     state.activeRun = run;
-    state.lastTelemetry =
-      `Solver: 2-level Multigrid + Red–Black SOR (${run.nx}×${run.ny}×${run.nz} @ ${run.voxUm.toFixed(2)} µm/px, ${run.solveMs} ms) · ` +
-      `Z sweeps: ${run.pcgItersZ} (flux balance |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%) · Source: ${run.provenance}`;
+    state.lastTelemetry = formatRunTelemetry(run);
   }
 }
 
@@ -267,6 +336,8 @@ function buildCurrentGeneratorJob() {
 
 async function runActiveGenerator(btn = null) {
   const job = buildCurrentGeneratorJob();
+  const needInlineSms = state.includeSms && (state.layerMode === "stress" || (state.tab === "view3d" && state.mode3d === "stress"));
+  job.computeMechanics = needInlineSms;
   await withBusyButton(btn, "Solving 3D...", async (onProg) => {
     const run = await runSolverJob(job, onProg);
     recordRun(run);
@@ -276,6 +347,9 @@ async function runActiveGenerator(btn = null) {
     sl.max = String(run.ny - 1);
     sl.value = String(Math.floor(run.ny / 2));
     renderAll();
+    if (state.includeSms && !run.mechanics) {
+      ensureSmsForRun(run);
+    }
   });
 }
 
@@ -307,6 +381,7 @@ async function simulateSelectedXctRegion(btn = null) {
   const cy = parseInt(document.getElementById("inp-roi-cy").value, 10);
   const cz = parseInt(document.getElementById("inp-xray-z").value, 10);
   const side = parseInt(document.getElementById("inp-roi-side").value, 10) || 64;
+  const needInlineSms = state.includeSms && (state.layerMode === "stress" || (state.tab === "view3d" && state.mode3d === "stress"));
 
   await withBusyButton(btn, "Solving XCT ROI...", async (onProg) => {
     const ext = await extractXctRoiPhaseVolume(dsKey, { cx, cy, cz, sideXY: side, sideZ: side });
@@ -326,7 +401,8 @@ async function simulateSelectedXctRegion(btn = null) {
       clampingKpa: dsKey === "dls_i12_451" ? 451 : null,
       cbdDiffusivity: 0.0,
       chemistryKey: ext.ds.defaultChem,
-      isNonElectrode: ext.ds.isNonElectrode
+      isNonElectrode: ext.ds.isNonElectrode,
+      computeMechanics: needInlineSms
     }, onProg);
     recordRun(run);
     state.dispMode = "sim";
@@ -335,6 +411,9 @@ async function simulateSelectedXctRegion(btn = null) {
     sl.max = String(run.ny - 1);
     sl.value = String(Math.floor(run.ny / 2));
     renderAll();
+    if (state.includeSms && !run.mechanics) {
+      ensureSmsForRun(run);
+    }
   });
 }
 
@@ -498,6 +577,83 @@ function renderSummaryTables() {
     `<tr><td><span class="metric-name">${n}<span class="info-dot" title="${tip}">i</span></span><span class="metric-hint">${h}</span></td><td class="metric-val">${v}</td></tr>`
   ).join("");
 
+  // 3D structural mechanics (SMS) summary card
+  const mechBox = document.getElementById("mechanics-box");
+  const mechTbl = document.getElementById("mechanics-table");
+  if (mechBox && mechTbl) {
+    const showMechBox = state.includeSms || Boolean(run.mechanics) || state.layerMode === "stress" || state.mode3d === "stress";
+    mechBox.classList.toggle("hidden", !showMechBox);
+    if (showMechBox) {
+      let mechRows = [];
+      if (run.porosity >= 0.999) {
+        mechRows = [[
+          "Effective stiffness ratio (E_eff,Z / E_0)",
+          "Pure open pore channel without load-bearing solid phase",
+          "3D staggered Marker-and-Cell (MAC) finite-volume linear elasticity (SMS).",
+          "0.0000 (all pore)"
+        ]];
+      } else if (!run.mechanics) {
+        mechRows = [[
+          "3D staggered MAC elasticity (SMS)",
+          "Computing homogenised Z-axis stiffness & cell-centred von Mises stress field...",
+          "Background Web Worker executing 3D staggered MAC finite-volume equilibrium.",
+          "Solving..."
+        ]];
+      } else if (run.materialClass === "felt") {
+        const m = run.mechanics;
+        mechRows = [
+          [
+            "Relative network stiffness (E_eff,Z / E_0)",
+            `Homogenised Z fibre-web stiffness fraction (${m.nx}×${m.ny}×${m.nz} staggered MAC grid)`,
+            "Solved via 3D staggered Marker-and-Cell (MAC) finite-volume linear elasticity (SMS) under unconfined Z compression.",
+            `${(m.relativeStiffness * 100).toFixed(2)}% (${m.relativeStiffness.toFixed(4)})`
+          ],
+          [
+            "Fibre crossover stress (σ_vM)",
+            `At ${(m.appliedLoadMpa * 1000).toFixed(0)} kPa stack clamping (${m.stressConcentration.toFixed(1)}× local concentration)`,
+            "Cell-centred von Mises stress field scaled directly to the physical VRFB clamping pressure P_clamp.",
+            `${m.peakVonMisesMpa.toFixed(2)} MPa peak · ${m.meanVonMisesMpa.toFixed(2)} MPa mean`
+          ]
+        ];
+      } else if (run.materialClass === "cathode") {
+        const m = run.mechanics;
+        mechRows = [
+          [
+            "Effective Young's modulus (E_eff,Z)",
+            `Homogenised Z coating stiffness (${(m.relativeStiffness * 100).toFixed(1)}% of ${m.solidModulusGpa.toFixed(0)} GPa oxide)`,
+            "Solved via 3D staggered MAC finite-volume linear elasticity (SMS) across active oxide particles and compliant polymer binder.",
+            `${m.effectiveModulusGpa.toFixed(1)} GPa`
+          ],
+          [
+            "Contact-neck stress (σ_vM)",
+            `99.5th-percentile von Mises stress under ${m.appliedLoadMpa.toFixed(0)} MPa calendering/stack load`,
+            "Identifies inter-particle contact necks susceptible to mechanical micro-cracking during calendering or cycling.",
+            `${m.peakVonMisesMpa.toFixed(0)} MPa (${m.stressConcentration.toFixed(1)}× load)`
+          ]
+        ];
+      } else {
+        const m = run.mechanics;
+        mechRows = [
+          [
+            "Effective stiffness ratio (E_eff,Z / E_0)",
+            `Homogenised Z elastic modulus fraction (${m.effectiveModulusGpa.toFixed(1)} GPa for ${m.solidModulusGpa.toFixed(0)} GPa solid)`,
+            "Solved via 3D staggered MAC finite-volume linear elasticity (SMS) under axial Z strain.",
+            `${(m.relativeStiffness * 100).toFixed(1)}% (${m.relativeStiffness.toFixed(4)})`
+          ],
+          [
+            "Peak von Mises stress concentration",
+            `99.5th-percentile local stress amplification at solid necks`,
+            "Ratio of peak cell-centred von Mises stress to macroscopic applied Z stress.",
+            `${m.stressConcentration.toFixed(2)}× (${m.peakVonMisesMpa.toFixed(0)} MPa)`
+          ]
+        ];
+      }
+      mechTbl.innerHTML = mechRows.map(([n, h, tip, v]) =>
+        `<tr><td><span class="metric-name">${n}<span class="info-dot" title="${tip}">i</span></span><span class="metric-hint">${h}</span></td><td class="metric-val">${v}</td></tr>`
+      ).join("");
+    }
+  }
+
   const anaHead = document.getElementById("right-analytic-heading");
   const disTitle = document.getElementById("right-dis-title");
   const poresDisHead = document.getElementById("pores-dis-heading");
@@ -567,19 +723,37 @@ function renderSummaryTables() {
   drawDischargeCanvas(document.getElementById("right-discharge-canvas"), run, state.theme);
 }
 
+function sync3dToolbarControls() {
+  const wrapCut = document.getElementById("wrap-3d-cutoff");
+  const wrapGhost = document.getElementById("wrap-3d-ghost");
+  if (wrapCut) wrapCut.classList.toggle("hidden", state.mode3d !== "flux");
+  if (wrapGhost) wrapGhost.classList.toggle("hidden", state.mode3d !== "flux" && state.mode3d !== "pores");
+}
+
 function render3DTab() {
   if (state.tab !== "view3d" || !state.activeRun) return;
+  sync3dToolbarControls();
   const info = renderVolume3D(document.getElementById("canvas-3d"), state.activeRun, {
     azDeg: state.az3d,
     elDeg: state.el3d,
     zoom: state.zoom3d,
     clipPct: state.clip3d,
     mode3d: state.mode3d,
+    fluxCutoffPct: state.fluxCutoff3d,
+    solidGhostPct: state.solidGhost3d,
     interactiveDrag: state.dragging3d
   });
+  let modeLabel = "3D cutaway (drag to orbit, scroll to zoom)";
+  if (state.mode3d === "flux") {
+    modeLabel = `Volumetric 3D flux |J/J₀| (cutoff ${state.fluxCutoff3d}%, ghost ${state.solidGhost3d}%, drag to orbit)`;
+  } else if (state.mode3d === "stress") {
+    modeLabel = "3D SMS von Mises stress σ_vM on solid network (drag to orbit)";
+  } else if (state.mode3d === "pores") {
+    modeLabel = `Volumetric connected vs trapped pores (solid ghost ${state.solidGhost3d}%, drag to orbit)`;
+  }
   document.getElementById("cap-3d-left").textContent = info.isOpenCube
     ? "Analytical open pore channel · straight Z streamlines"
-    : `${state.activeRun.label} · 3D cutaway (drag to orbit, scroll to zoom)`;
+    : `${state.activeRun.label} · ${modeLabel}`;
   document.getElementById("cap-3d-right").textContent = info.isOpenCube
     ? "100% pore space (0 solid voxels · τ_Z = 1.000)"
     : `${info.voxelCount.toLocaleString()} solid/binder voxels · Az ${Math.round(state.az3d)}° El ${Math.round(state.el3d)}°`;
@@ -799,6 +973,9 @@ async function runValidationBenchmark(key, btn) {
     sl.value = String(Math.floor(run.ny / 2));
     state.validationResults[key] = summaryStr;
     renderAll();
+    if (state.includeSms && !run.mechanics) {
+      ensureSmsForRun(run);
+    }
   });
 }
 
@@ -930,9 +1107,16 @@ function bindEvents() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  // Source mode selector
+  // Source mode selector & SMS toggle
   document.querySelectorAll("#source-bar button[data-src]").forEach((btn) => {
     btn.addEventListener("click", () => switchSourceMode(btn.dataset.src));
+  });
+  document.getElementById("chk-sms")?.addEventListener("change", (e) => {
+    state.includeSms = e.target.checked;
+    if (state.includeSms && state.activeRun && !state.activeRun.mechanics) {
+      ensureSmsForRun(state.activeRun);
+    }
+    renderSummaryTables();
   });
 
   // Generator controls
@@ -1007,6 +1191,9 @@ function bindEvents() {
         });
         recordRun(r);
       }
+      if (state.includeSms && state.activeRun && !state.activeRun.mechanics) {
+        ensureSmsForRun(state.activeRun);
+      }
       syncCompareSelectors();
       renderAll();
     });
@@ -1071,6 +1258,7 @@ function bindEvents() {
     const thr = parseInt(document.getElementById("inp-upload-thr").value, 10) || p.otsuU8;
     const voxUm = Math.max(0.05, parseFloat(document.getElementById("inp-upload-vox").value) || 1.3);
     const matClass = document.getElementById("inp-upload-mat").value || "porous_medium";
+    const needInlineSms = state.includeSms && (state.layerMode === "stress" || (state.tab === "view3d" && state.mode3d === "stress"));
     const phase = new Uint8Array(p.u8Norm.length);
     if (p.isLabelMap) {
       for (let i = 0; i < p.vals.length; i++) phase[i] = Math.max(0, Math.min(2, Math.round(p.vals[i])));
@@ -1090,12 +1278,16 @@ function bindEvents() {
         clampingKpa: matClass === "felt" ? 195 : null,
         cbdDiffusivity: 0.0,
         chemistryKey: "nmc811_li_ion",
-        isNonElectrode: matClass === "porous_medium"
+        isNonElectrode: matClass === "porous_medium",
+        computeMechanics: needInlineSms
       }, onProg);
       recordRun(run);
       state.dispMode = "sim";
       document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "sim"));
       renderAll();
+      if (state.includeSms && !run.mechanics) {
+        ensureSmsForRun(run);
+      }
     });
   });
 
@@ -1116,9 +1308,16 @@ function bindEvents() {
     });
   });
   document.querySelectorAll("[data-layer]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       state.layerMode = btn.dataset.layer;
       document.querySelectorAll("[data-layer]").forEach((b) => b.classList.toggle("active", b === btn));
+      if (state.layerMode === "stress" && state.activeRun && !state.activeRun.mechanics) {
+        renderSummaryTables();
+        renderPrimaryViewport();
+        await ensureSmsForRun(state.activeRun);
+        return;
+      }
+      renderSummaryTables();
       renderPrimaryViewport();
     });
   });
@@ -1158,11 +1357,12 @@ function bindEvents() {
     }
     const pNames = ["Pore (0)", "Solid (1)", "Binder (2)"];
     const p = hit.phase2d[i2];
+    const vmBit = (hit.vm2d && p > 0) ? ` · σ_vM = ${hit.vm2d[i2].toFixed(1)} MPa` : "";
     probeEl.textContent =
-      `(${(cIdx * hit.voxUm).toFixed(1)}, ${(rIdx * hit.voxUm).toFixed(1)}) µm · ${pNames[p] || "Solid"} · φ = ${hit.phi2d[i2].toFixed(3)} · |J/J₀| = ${hit.flux2d[i2].toFixed(2)}`;
+      `(${(cIdx * hit.voxUm).toFixed(1)}, ${(rIdx * hit.voxUm).toFixed(1)}) µm · ${pNames[p] || "Solid"} · φ = ${hit.phi2d[i2].toFixed(3)} · |J/J₀| = ${hit.flux2d[i2].toFixed(2)}${vmBit}`;
   });
 
-  // 3D View interactive orbit, zoom & cutaway
+  // 3D View interactive orbit, zoom, cutaway & volumetric transparency sliders
   const c3d = document.getElementById("canvas-3d");
   c3d.addEventListener("pointerdown", (ev) => {
     state.dragging3d = true;
@@ -1205,10 +1405,28 @@ function bindEvents() {
     document.getElementById("val-3d-clip").textContent = `${state.clip3d}%`;
     render3DTab();
   });
+  document.getElementById("inp-3d-cutoff")?.addEventListener("input", (e) => {
+    state.fluxCutoff3d = parseInt(e.target.value, 10) || 0;
+    document.getElementById("val-3d-cutoff").textContent = `${state.fluxCutoff3d}%`;
+    render3DTab();
+  });
+  document.getElementById("inp-3d-ghost")?.addEventListener("input", (e) => {
+    state.solidGhost3d = parseInt(e.target.value, 10) || 0;
+    document.getElementById("val-3d-ghost").textContent = `${state.solidGhost3d}%`;
+    render3DTab();
+  });
   document.querySelectorAll("[data-mode3d]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       state.mode3d = btn.dataset.mode3d;
       document.querySelectorAll("[data-mode3d]").forEach((b) => b.classList.toggle("active", b === btn));
+      sync3dToolbarControls();
+      if (state.mode3d === "stress" && state.activeRun && !state.activeRun.mechanics) {
+        renderSummaryTables();
+        render3DTab();
+        await ensureSmsForRun(state.activeRun);
+        return;
+      }
+      renderSummaryTables();
       render3DTab();
     });
   });
@@ -1244,9 +1462,12 @@ function bindEvents() {
 
   // Python / HPC Script modal, .npy subvolume download & JSON export
   const modal = document.getElementById("python-modal");
-  document.getElementById("btn-python-modal").addEventListener("click", () => {
+  document.getElementById("btn-python-modal").addEventListener("click", async () => {
     if (!state.activeRun) return;
     const r = state.activeRun;
+    if (state.includeSms && !r.mechanics) {
+      await ensureSmsForRun(r);
+    }
     document.getElementById("python-modal-note").textContent =
       `Active subvolume: ${r.nx}×${r.ny}×${r.nz} voxels @ ${r.voxUm.toFixed(2)} µm/px. Download the active 3D array as openimpala_subvolume.npy or point oi.read_image(...) at a full 512³–2048³ stack:`;
     document.getElementById("python-code-box").value = buildPythonReproduceScript(r);
@@ -1275,9 +1496,12 @@ function bindEvents() {
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   });
 
-  document.getElementById("btn-export-json").addEventListener("click", () => {
+  document.getElementById("btn-export-json").addEventListener("click", async () => {
     const r = state.activeRun;
     if (!r) return;
+    if (state.includeSms && !r.mechanics) {
+      await ensureSmsForRun(r);
+    }
     const isCathode = r.materialClass === "cathode";
     const jsonTxt = isCathode ? buildBpxJson(r) : buildTransportMetricsJson(r);
     const fname = isCathode ? `openimpala_bpx_${r.id}.json` : `openimpala_metrics_${r.id}.json`;
@@ -1296,10 +1520,11 @@ async function boot() {
   applyTheme();
   initWorker();
   syncGeneratorParameterVisibility();
+  sync3dToolbarControls();
   await syncXrayControlsToDataset();
   bindEvents();
 
-    // 1. Solve primary 195 kPa calibrated carbon felt immediately for fast initial paint
+  // 1. Solve primary 195 kPa calibrated carbon felt immediately for fast initial paint
   const defaultFeltVox = autoVoxelSizeUm("felt", 10.6);
   const bootRun = await runSolverJob({
     id: "gen_felt_64_195_10.6_42",
@@ -1320,6 +1545,11 @@ async function boot() {
   sl.max = "63";
   sl.value = "32";
   renderAll();
+
+  // 2. Hydrate 3D staggered MAC elasticity (SMS) in background Web Worker with zero UI blocking
+  if (state.includeSms) {
+    ensureSmsForRun(bootRun);
+  }
 }
 
 boot();
