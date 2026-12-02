@@ -303,7 +303,7 @@ export function renderVolume3D(canvas, run, {
         if (isCutPlane) { cr = 226; cg = 232; cb = 240; }
         else { cr = 194; cg = 206; cb = 222; }
       } else if (hitMat === 2) {
-        cr = 56; cg = 189; cb = 248; // Cyan meniscus CBD / resin web
+        cr = 56; cg = 189; cb = 248; // Cyan polymer/carbon binder
       } else if (hitMat === 3) {
         const fNorm = Math.min(1.0, flux[hitIdx] / fluxMax);
         [cr, cg, cb] = cmapRGB(fNorm, "magma");
@@ -354,6 +354,6 @@ function draw3DCornerLabels(ctx, rw, rh, mode3d = "solid", clipPct = 100) {
   ctx.fillText("Z = top (ion inlet · drag to orbit, scroll to zoom)", 12, 19);
   ctx.fillStyle = "#94A3B8";
   const clipTxt = clipPct < 100 ? ` · Y cutaway ${clipPct}%` : "";
-  const modeTxt = mode3d === "flux" ? "3D Flux Bottlenecks |J/J₀|" : (mode3d === "pores" ? "Connected (cyan) vs Trapped (red) pores" : "Solid (silver) & Meniscus Binder (cyan)");
+  const modeTxt = mode3d === "flux" ? "3D flux bottlenecks |J/J₀|" : (mode3d === "pores" ? "Connected (cyan) vs trapped (red) pores" : "Solid (silver) & binder (cyan)");
   ctx.fillText(`Z = 0 (outlet) · ${modeTxt}${clipTxt}`, 12, rh - 10);
 }

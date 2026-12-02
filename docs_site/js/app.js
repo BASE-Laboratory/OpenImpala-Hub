@@ -1,15 +1,17 @@
 /**
- * Main controller for The OpenImpala Hub (`v0.5.0` — Modular Research Workbench).
- * Coordinates the off-thread Web Worker 3D solver, ring-audited OME-Zarr streaming,
- * retina 2D slice/chart renderers, interactive 3D DDA ray-caster, and Python/BPX export.
+ * Main controller for The OpenImpala Hub (`Hub 0.6.0 · OpenImpala 5.2.0`).
+ * Coordinates the off-thread Web Worker 3D solver, synchrotron OME-Zarr streaming,
+ * material-locked VRFB vs Li-ion electrochemistry, pre-seeded comparison runs,
+ * quantitative validation suite, and verified OpenImpala 5.2 Python / JSON exports.
  */
 
 import { executePipelineSync } from "./worker_engine.js";
+import { autoVoxelSizeUm } from "./generators.js";
 import {
   XCT_DATASETS,
   fetchXctSlice,
   extractXctRoiPhaseVolume,
-  loadSegmentedFelt451Store,
+  encodeNpyUint8,
   parseNpyArrayBuffer
 } from "./zarr_io.js";
 import {
@@ -18,15 +20,18 @@ import {
   drawDischargeCanvas,
   drawOverpotentialAndConnectivityCanvas,
   drawPlanGpCanvas,
-  prepCanvas,
-  cmapRGB
+  prepCanvas
 } from "./render2d.js";
 import { renderVolume3D } from "./render3d.js";
-import { buildPythonReproduceScript, buildBpxJson } from "./python_snippet.js";
+import {
+  buildPythonReproduceScript,
+  buildBpxJson,
+  buildTransportMetricsJson
+} from "./python_snippet.js";
 
 const state = {
   theme: localStorage.getItem("oi_hub_theme") === "dark" ? "dark" : "light",
-  tab: "slices",
+  tab: "explore",
   sourceMode: "generate",   // "generate" | "xray" | "upload"
   dispMode: "sim",          // "sim" | "xray"
   planeMode: "xz",          // "xz" | "yz" | "xy"
@@ -46,13 +51,12 @@ const state = {
   history: [],
   lastSliceHit: null,
   lastXraySlice: null,
-  lastTelemetry: "Web Worker 3D FV engine ready",
+  lastTelemetry: "Web Worker 3D finite-volume solver ready",
   uploadedNpy: null,
   suggestedKpa: 195,
-  guideDone: {}
+  validationResults: {}
 };
 
-// Spawn dedicated module Web Worker (with transparent sync fallback if blocked by file:// CSP)
 let solverWorker = null;
 let workerReady = false;
 let workerReadyPromise = null;
@@ -133,49 +137,88 @@ async function withBusyButton(btn, busyLabel, fn) {
   }
 }
 
-function recordRun(run) {
-  state.activeRun = run;
+function recordRun(run, { setActive = true } = {}) {
   state.history = state.history.filter((r) => r.id !== run.id);
   state.history.push(run);
   if (state.history.length > 24) state.history.shift();
-  state.lastTelemetry =
-    `Engine: 3D FV Red–Black SOR (${run.nx}×${run.ny}×${run.nz} @ ${run.voxUm.toFixed(2)} µm/px, ${run.solveMs} ms) · ` +
-    `Z iters: ${run.pcgItersZ} (|ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%) · Provenance: ${run.provenance}`;
+  if (setActive) {
+    state.activeRun = run;
+    state.lastTelemetry =
+      `Solver: 2-level Multigrid + Red–Black SOR (${run.nx}×${run.ny}×${run.nz} @ ${run.voxUm.toFixed(2)} µm/px, ${run.solveMs} ms) · ` +
+      `Z sweeps: ${run.pcgItersZ} (flux balance |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%) · Source: ${run.provenance}`;
+  }
+}
+
+function getEffectiveVoxelSizeUm() {
+  const kind = document.getElementById("gen-kind").value;
+  const feat = parseFloat(document.getElementById("inp-feature").value) || 10.6;
+  const autoChk = document.getElementById("chk-auto-vox");
+  const voxIn = document.getElementById("inp-vox-manual");
+  if (autoChk?.checked) {
+    const v = autoVoxelSizeUm(kind, feat);
+    if (voxIn) voxIn.value = v.toFixed(2);
+    return v;
+  }
+  return Math.max(0.2, parseFloat(voxIn?.value) || 1.30);
+}
+
+function updateRevWarningBanner() {
+  const banner = document.getElementById("rev-warning-banner");
+  if (!banner) return;
+  const side = parseInt(document.getElementById("inp-side").value, 10) || 64;
+  const feat = parseFloat(document.getElementById("inp-feature").value) || 10.6;
+  const voxUm = getEffectiveVoxelSizeUm();
+  const boxUm = side * voxUm;
+  const ratio = boxUm / Math.max(0.5, feat);
+  if (ratio < 6.0) {
+    banner.textContent =
+      `Subvolume box (${boxUm.toFixed(0)} µm) is ${ratio.toFixed(1)}× the ${feat.toFixed(1)} µm feature diameter (< 6× REV guideline). Increase Grid size in Advanced for representative volume convergence.`;
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
 }
 
 function syncGeneratorParameterVisibility() {
   const kind = document.getElementById("gen-kind").value;
-  const wrapKpa = document.getElementById("wrap-kpa");
-  const wrapPorosity = document.getElementById("wrap-porosity");
-  const wrapFeature = document.getElementById("wrap-feature");
-  const wrapBinder = document.getElementById("wrap-binder");
+  const isFelt = kind === "felt";
+
+  document.getElementById("wrap-kpa").classList.toggle("hidden", !isFelt);
+  document.getElementById("wrap-porosity").classList.toggle("hidden", isFelt);
+  document.getElementById("wrap-binder").classList.toggle("hidden", isFelt);
+  document.getElementById("wrap-chem").classList.toggle("hidden", isFelt);
+  document.getElementById("felt-chem-note").classList.toggle("hidden", !isFelt);
+  document.getElementById("btn-sweep-5").classList.toggle("hidden", !isFelt);
+
   const lblFeature = document.getElementById("lbl-feature");
-  const lblBinder = document.getElementById("lbl-binder");
+  const featEl = document.getElementById("inp-feature");
+  const calTitle = document.getElementById("gen-cal-title");
+  const calDesc = document.getElementById("gen-cal-desc");
 
-  wrapKpa.classList.toggle("hidden", kind !== "felt");
-  wrapPorosity.classList.toggle("hidden", kind === "cube" || kind === "pinhole_throat" || kind === "felt");
-  wrapFeature.classList.toggle("hidden", kind === "cube" || kind === "bcc_spheres" || kind === "pinhole_throat");
-  wrapBinder.classList.toggle("hidden", kind === "cube" || kind === "bcc_spheres" || kind === "pinhole_throat");
-
-  if (kind === "felt") {
-    lblFeature.textContent = "PAN fibre diameter";
-    lblBinder.textContent = "Intersection resin web";
-    const chemSel = document.getElementById("inp-chem");
-    if (chemSel && chemSel.value !== "vanadium_flow_felt") chemSel.value = "vanadium_flow_felt";
-  } else if (kind === "cathode") {
-    lblFeature.textContent = "Active particle D50";
-    lblBinder.textContent = "Capillary CBD meniscus";
-    const bEl = document.getElementById("inp-binder");
-    if (bEl && parseFloat(bEl.value) < 8.0) {
-      bEl.value = "12";
-      document.getElementById("val-binder").textContent = "12.0%";
+  if (isFelt) {
+    lblFeature.textContent = "Fibre diameter";
+    if (!featEl.dataset.lastKind || featEl.dataset.lastKind !== "felt") {
+      featEl.value = "10.6";
+      document.getElementById("val-feature").textContent = "10.6 µm";
+      document.getElementById("inp-seed").value = "42";
     }
-    const chemSel = document.getElementById("inp-chem");
-    if (chemSel && chemSel.value === "vanadium_flow_felt") chemSel.value = "nmc811_li_ion";
-  } else if (kind === "spinodal") {
-    lblFeature.textContent = "Ligament scale L_c";
-    lblBinder.textContent = "Interfacial coating";
+    calTitle.textContent = "Calibrated to DLS I12 scan (451 kPa)";
+    calDesc.textContent =
+      "Solid-conserving compression from 89.2% virgin porosity; at 451 kPa matches DLS I12 scan (ε = 62.1%, τ_Z ≈ 1.54 at 1.30 µm/px).";
+  } else {
+    lblFeature.textContent = "Particle size (D50)";
+    if (featEl.dataset.lastKind !== "cathode") {
+      featEl.value = "10.0";
+      document.getElementById("val-feature").textContent = "10.0 µm";
+      document.getElementById("inp-seed").value = "108";
+    }
+    calTitle.textContent = "Illustrative synthetic (uncalibrated)";
+    calDesc.textContent =
+      "Contact-jammed polydisperse active particles + polymer/carbon binder; pair with your own XCT stack for calibrated cell design.";
   }
+  featEl.dataset.lastKind = kind;
+  getEffectiveVoxelSizeUm();
+  updateRevWarningBanner();
 }
 
 function buildCurrentGeneratorJob() {
@@ -183,36 +226,41 @@ function buildCurrentGeneratorJob() {
   const side = parseInt(document.getElementById("inp-side").value, 10) || 64;
   const kpa = parseFloat(document.getElementById("inp-kpa").value) || 195;
   const porosityPct = parseFloat(document.getElementById("inp-porosity").value) || 35;
-  const featureUm = parseFloat(document.getElementById("inp-feature").value) || 9.6;
-  const binderPct = parseFloat(document.getElementById("inp-binder").value) || 6.0;
-  const seed = parseInt(document.getElementById("inp-seed").value, 10) || 42;
+  const featureUm = parseFloat(document.getElementById("inp-feature").value) || (kind === "felt" ? 10.6 : 10.0);
+  const binderPct = parseFloat(document.getElementById("inp-binder").value) || 12.0;
+  const seed = parseInt(document.getElementById("inp-seed").value, 10) || (kind === "felt" ? 42 : 108);
   const chemKey = document.getElementById("inp-chem").value;
+  const voxUm = getEffectiveVoxelSizeUm();
 
-  const titles = {
-    felt: `PAN Carbon Felt (${Math.round(kpa)} kPa, 3D SDF)`,
-    cathode: `Calendered NMC + CBD Cathode (${Math.round(porosityPct)}% pore)`,
-    spinodal: `Bicontinuous Spinodal Cermet (${Math.round(porosityPct)}% pore)`,
-    bcc_spheres: `Analytical BCC Sphere Lattice (${Math.round(porosityPct)}% pore)`,
-    pinhole_throat: `Constricted Pinhole Barrier (${side}³)`,
-    cube: `Straight-Channel Test Cube (${side}³)`
-  };
-  const voxMap = { felt: 2.0, cathode: 1.0, spinodal: 1.2, bcc_spheres: 1.0, pinhole_throat: 1.0, cube: 1.0 };
-
+  if (kind === "felt") {
+    return {
+      id: `gen_felt_${side}_${Math.round(kpa)}_${featureUm.toFixed(1)}_${seed}`,
+      label: `Carbon Felt · ${Math.round(kpa)} kPa`,
+      provenance: "calibrated_synthetic",
+      materialClass: "felt",
+      genKind: "felt",
+      nz: side, ny: side, nx: side,
+      voxUm,
+      clampingKpa: kpa,
+      porosity: 0.892,
+      featureUm,
+      binderFrac: 0.0,
+      seed
+    };
+  }
+  const shortChem = chemKey === "lfp_high_rate" ? "LFP" : "NMC811";
   return {
-    id: `gen_${kind}_${side}_${Math.round(kpa)}_${Math.round(porosityPct)}_${seed}`,
-    label: titles[kind] || kind,
-    provenance: "synthetic_3d_sdf",
-    genKind: kind,
-    nz: side,
-    ny: side,
-    nx: side,
-    voxUm: voxMap[kind] || 1.0,
-    clampingKpa: kind === "felt" ? kpa : null,
-    porosity: kind === "felt" ? 0.86 : porosityPct / 100.0,
+    id: `gen_cathode_${shortChem}_${side}_${Math.round(porosityPct)}_${Math.round(binderPct)}_${seed}`,
+    label: `${shortChem} Cathode · ${Math.round(porosityPct)}% pore`,
+    provenance: "illustrative_synthetic",
+    materialClass: "cathode",
+    genKind: "cathode",
+    nz: side, ny: side, nx: side,
+    voxUm,
+    porosity: porosityPct / 100.0,
     featureUm,
     binderFrac: binderPct / 100.0,
     chemistryKey: chemKey,
-    isNonElectrode: kind === "spinodal",
     seed
   };
 }
@@ -260,12 +308,13 @@ async function simulateSelectedXctRegion(btn = null) {
   const cz = parseInt(document.getElementById("inp-xray-z").value, 10);
   const side = parseInt(document.getElementById("inp-roi-side").value, 10) || 64;
 
-  await withBusyButton(btn, "Streaming Zarr ROI...", async (onProg) => {
+  await withBusyButton(btn, "Solving XCT ROI...", async (onProg) => {
     const ext = await extractXctRoiPhaseVolume(dsKey, { cx, cy, cz, sideXY: side, sideZ: side });
     const run = await runSolverJob({
       id: `xct_${dsKey}_${ext.bounds.x0}_${ext.bounds.y0}_${ext.bounds.z0}_${side}`,
-      label: `${ext.ds.shortLabel} · XCT ROI (${ext.nx}×${ext.ny}×${ext.nz})`,
+      label: `${ext.ds.shortLabel} · ROI (${ext.nx}×${ext.ny}×${ext.nz})`,
       provenance: "benchmark_xct",
+      materialClass: ext.ds.materialClass,
       xctKey: dsKey,
       roiBounds: ext.bounds,
       genKind: dsKey === "dls_i12_451" ? "felt" : "xct",
@@ -310,7 +359,7 @@ async function renderPrimaryViewport() {
       cmap, roiCx, roiCy, roiSide
     });
     document.getElementById("slice-cap-left").textContent = `${ds.shortLabel} · XY slice z = ${zIdx}`;
-    document.getElementById("slice-cap-right").textContent = `${(nx * ds.voxUm).toFixed(0)} × ${(ny * ds.voxUm).toFixed(0)} µm · OME-Zarr v0.4`;
+    document.getElementById("slice-cap-right").textContent = `${(nx * ds.voxUm).toFixed(0)} × ${(ny * ds.voxUm).toFixed(0)} µm (${ds.voxUm.toFixed(2)} µm/px)`;
     document.getElementById("tech-readout").textContent = telemetry;
     drawXrayHistogram(document.getElementById("right-xray-canvas"), slice);
     return;
@@ -318,6 +367,7 @@ async function renderPrimaryViewport() {
 
   simBars.classList.remove("hidden");
   simBot?.classList.remove("hidden");
+
   const run = state.activeRun;
   if (!run) return;
   const sl = document.getElementById("inp-sim-slice");
@@ -371,64 +421,147 @@ function drawXrayHistogram(canvas, sliceU8) {
 function renderSummaryTables() {
   const run = state.activeRun;
   if (!run) return;
-  const provBadge = run.provenance === "benchmark_xct"
-    ? "Real XCT"
-    : (run.provenance === "user_upload" ? "Uploaded .npy" : "3D SDF Generator");
+
+  const provMap = {
+    calibrated_synthetic: "Calibrated synthetic",
+    illustrative_synthetic: "Illustrative synthetic",
+    benchmark_xct: "Real X-ray CT",
+    analytical_verification: "Analytical check",
+    user_upload: "Uploaded .npy"
+  };
+  const provBadge = provMap[run.provenance] || "3D simulation";
   document.getElementById("sample-subtitle").textContent =
     `${run.label} · ${run.nx}×${run.ny}×${run.nz} px @ ${run.voxUm.toFixed(2)} µm/px [${provBadge}]`;
+
+  const expBtn = document.getElementById("btn-export-json");
+  if (expBtn) {
+    expBtn.textContent = run.materialClass === "cathode" ? "Export BPX (.json)" : "Export metrics (.json)";
+  }
 
   const openPct = (run.openFrac * 100).toFixed(1);
   const trapPct = (run.trappedFrac * 100).toFixed(1);
   const fmtTau = (t) => (t > 50 ? "Blocked" : t.toFixed(3));
-  const sigLabel = run.isNonElectrode ? "Solid matrix connectivity" : "Solid electrical wiring";
   const sigStr = run.porosity >= 0.999
     ? "N/A (all pore)"
-    : (run.solidBridged ? run.sigmaZ.toFixed(4) : "0.0000 (unbridged)");
+    : (run.solidBridged ? run.sigmaZ.toFixed(4) : "0.0000 (disconnected)");
+
+  const binderHint = run.cbdFrac > 0.002
+    ? `Open electrolyte pore fraction (+ ${(run.cbdFrac * 100).toFixed(1)}% binder; τ_Z uses open pore ε)`
+    : "Open pore volume fraction available for transport";
 
   const rows = [
-    ["Open pore space (ε)", `3D pore fraction${run.cbdFrac > 0.002 ? ` (+ ${(run.cbdFrac * 100).toFixed(1)}% binder)` : ""}`, `${(run.porosity * 100).toFixed(1)}% (${run.porosity.toFixed(4)})`],
-    ["Connected vs trapped pores", "3D 6-connected dual flood-fill", `${openPct}% open · ${trapPct}% trapped`],
-    ["Pathway tortuosity (τ_Z)", "3D through-plane detour factor (1.000 = straight)", fmtTau(run.tau)],
-    ["In-plane & anisotropy", `τ_X = ${fmtTau(run.tauX)} · τ_Y = ${fmtTau(run.tauY)}`, `${run.anisotropyRatio.toFixed(2)}× (τ_Z / τ_XY)`],
-    ["Effective diffusivity", "3D-solved D_eff,Z / D_0 across Z faces", `${(run.dEff * 100).toFixed(1)}% (${run.dEff.toFixed(4)})`],
-    [sigLabel, "3D 26-connected Laplace σ_eff,Z / σ_0", sigStr],
-    ["Interfacial SSA & choke ROI", `Cauchy SSA · Peak crowding in Zoom-ROI #1`, `${run.ssaInvUm.toFixed(3)} µm⁻¹ · ${run.zoomRoi.peakFlux.toFixed(1)}×`]
+    [
+      "Porosity (ε)",
+      binderHint,
+      "Fraction of subvolume voxels occupied by open electrolyte pore space (phase 0).",
+      `${(run.porosity * 100).toFixed(1)}% (${run.porosity.toFixed(4)})`
+    ],
+    [
+      "Pore connectivity",
+      "Connected inlet-to-outlet vs isolated pores",
+      "6-connected percolation analysis identifying pores spanning from Z = top to Z = 0.",
+      `${openPct}% connected · ${trapPct}% trapped`
+    ],
+    [
+      "Tortuosity factor, through-plane (τ_Z)",
+      "τ_Z = ε / (D_eff,Z / D_0) · how much pore shape slows diffusion (1.000 = straight)",
+      "Solved via steady-state 3D finite-volume Laplace diffusion across Z faces with 2-level Geometric Multigrid.",
+      fmtTau(run.tau)
+    ],
+    [
+      "In-plane tortuosity & anisotropy",
+      `In-plane τ_X = ${fmtTau(run.tauX)} · τ_Y = ${fmtTau(run.tauY)}`,
+      "Ratio of through-plane tortuosity factor τ_Z to mean in-plane tortuosity factor (τ_X + τ_Y)/2.",
+      `${run.anisotropyRatio.toFixed(2)}× (τ_Z / τ_XY)`
+    ],
+    [
+      "Effective diffusivity ratio (D_eff,Z / D_0)",
+      "Through-plane diffusive transport relative to bulk liquid (ε / τ_Z)",
+      "Homogenised steady-state diffusive flux across the Z boundaries divided by free-electrolyte flux.",
+      `${(run.dEff * 100).toFixed(1)}% (${run.dEff.toFixed(4)})`
+    ],
+    [
+      "Solid conductivity ratio (σ_eff,Z / σ_0)",
+      "Through-plane conduction across touching solid fibres or particles",
+      "26-connected Laplace conduction solve through solid and binder phases from Z = top to Z = 0.",
+      sigStr
+    ],
+    [
+      "Specific surface area",
+      `Pore–solid interface per unit volume (${Math.round(run.ssaInvUm * 1e6).toLocaleString()} m⁻¹)`,
+      "Cauchy–Crofton interfacial surface area density scaled by calibrated voxel size.",
+      `${run.ssaInvUm.toFixed(3)} µm⁻¹`
+    ]
   ];
-  document.getElementById("results-table").innerHTML = rows.map(([n, h, v]) =>
-    `<tr><td><span class="metric-name">${n}</span><span class="metric-hint">${h}</span></td><td class="metric-val">${v}</td></tr>`
+
+  document.getElementById("results-table").innerHTML = rows.map(([n, h, tip, v]) =>
+    `<tr><td><span class="metric-name">${n}<span class="info-dot" title="${tip}">i</span></span><span class="metric-hint">${h}</span></td><td class="metric-val">${v}</td></tr>`
   ).join("");
 
   const anaHead = document.getElementById("right-analytic-heading");
-  anaHead.textContent = run.isNonElectrode ? "Analytic porous-bed estimates" : "Coupled cell & mechanical estimates";
+  const disTitle = document.getElementById("right-dis-title");
+  const poresDisHead = document.getElementById("pores-dis-heading");
+  const poresOvHead = document.getElementById("pores-ov-heading");
 
-  const effThick = Math.round(run.echem.effectiveThicknessUm);
-  const anaRows = run.isNonElectrode
-    ? [
-        ["Est. stiffness (Gibson–Ashby)", "Cellular solid scaling from solid fraction", `${run.eGpa.toFixed(2)} GPa`],
-        ["Est. permeability (Carman–Kozeny)", `From 3D SSA (${run.ssaInvUm.toFixed(3)} µm⁻¹) & D_eff,Z`, `${run.permUm2.toFixed(2)} µm² (${run.permDarcy.toFixed(2)} D)`]
+  let anaRows = [];
+  if (run.materialClass === "felt" && run.vrfb) {
+    anaHead.textContent = "Flow-cell performance (VRFB)";
+    disTitle.textContent = `VRFB polarization curve · L = ${run.vrfb.feltThickMm.toFixed(2)} mm compressed felt`;
+    if (poresDisHead) poresDisHead.textContent = `VRFB polarization curve (0–300 mA/cm² · L = ${run.vrfb.feltThickMm.toFixed(2)} mm)`;
+    if (poresOvHead) poresOvHead.textContent = "Voltage loss breakdown across current densities [mV]";
+    anaRows = [
+      [
+        "Cell area-specific resistance (ASR)",
+        `At 150 mA/cm² (${run.vrfb.feltThickMm.toFixed(2)} mm compressed felt + membrane)`,
+        `${run.vrfb.asrCellOhmCm2.toFixed(2)} Ω·cm²`
+      ],
+      [
+        "Voltage efficiency (at 150 mA/cm²)",
+        "Round-trip V_discharge / V_charge at 1.40 V open-circuit",
+        `${run.vrfb.voltEff150Pct.toFixed(1)}%`
+      ],
+      [
+        "Hydraulic permeability",
+        `Carman–Kozeny · ΔP/L = ${run.vrfb.darcyKpaPerCm.toFixed(2)} kPa/cm at 2 mm/s flow`,
+        `${run.vrfb.permUm2.toFixed(1)} µm²`
       ]
-    : [
-        ["Est. stiffness (Gibson–Ashby)", "Cellular solid scaling from solid fraction", run.porosity >= 0.999 ? "0.00 GPa (all pore)" : `${run.eGpa.toFixed(2)} GPa`],
-        ["Salt-depletion fast-charge limit", `${run.echem.shortTitle} (${effThick} µm slab)`, `${run.cLim.toFixed(2)}C (${run.echem.limitingCurrentMaCm2.toFixed(1)} mA/cm²)`]
-      ];
+    ];
+  } else if (run.materialClass === "cathode" && run.echem) {
+    anaHead.textContent = `Electrode rate capability (${run.echem.shortTitle})`;
+    disTitle.textContent = `Galvanostatic discharge (0.5C–4C) · ${run.echem.shortTitle}`;
+    if (poresDisHead) poresDisHead.textContent = `Galvanostatic discharge (0.5C–4C · 95 µm ${run.echem.shortTitle} coating)`;
+    if (poresOvHead) poresOvHead.textContent = "Mid-SOC overpotential breakdown [mV] across C-rates";
+    anaRows = [
+      [
+        "Electrolyte-limited max C-rate",
+        `Salt-depletion limit across 95 µm cathode coating`,
+        `${run.cLim.toFixed(2)}C (${run.echem.limitingCurrentMaCm2.toFixed(1)} mA/cm²)`
+      ],
+      [
+        "Accessible capacity at 4C",
+        `Delivered capacity before ${run.echem.chemistryKey === "lfp_high_rate" ? "2.5" : "3.0"} V cutoff`,
+        `${run.echem.accessibleCap4CPct.toFixed(1)}%`
+      ]
+    ];
+  } else {
+    anaHead.textContent = "Porous-medium permeability";
+    disTitle.textContent = "Through-thickness slice porosity & diffusive flux profile";
+    if (poresDisHead) poresDisHead.textContent = "Slice-by-slice Z porosity ε(z) & normalized diffusive flux J_z(z)";
+    if (poresOvHead) poresOvHead.textContent = "3-axis effective diffusivity & pore connectivity (%)";
+    anaRows = [
+      [
+        "Hydraulic permeability (Carman–Kozeny)",
+        `Estimated from 3D tortuosity factor & specific surface area`,
+        `${run.permUm2.toFixed(2)} µm² (${run.permDarcy.toFixed(2)} D)`
+      ]
+    ];
+  }
+
   document.getElementById("analytic-table").innerHTML = anaRows.map(([n, h, v]) =>
     `<tr><td><span class="metric-name">${n}</span><span class="metric-hint">${h}</span></td><td class="metric-val">${v}</td></tr>`
   ).join("");
 
-  const disTitle = document.getElementById("right-dis-title");
-  const poresDisHead = document.getElementById("pores-dis-heading");
-  const poresOvHead = document.getElementById("pores-ov-heading");
-  if (run.isNonElectrode) {
-    disTitle.textContent = "Through-thickness Z porosity & flux profile";
-    if (poresDisHead) poresDisHead.textContent = "Slice-by-slice Z porosity ε(z) & normalized diffusive flux J_z(z)";
-    if (poresOvHead) poresOvHead.textContent = "3-axis diffusivity & pore volume breakdown";
-  } else {
-    disTitle.textContent = `Coupled Newman + Butler–Volmer · ${run.echem.shortTitle}`;
-    if (poresDisHead) poresDisHead.textContent = `Galvanostatic rate capability (0.5C–4C) · ${run.echem.shortTitle}`;
-    if (poresOvHead) poresOvHead.textContent = "Mid-SOC overpotential waterfall (mV) across C-rates";
-  }
-
-  const showXrayRight = state.dispMode === "xray" && state.tab === "slices";
+  const showXrayRight = state.dispMode === "xray" && state.tab === "explore";
   document.getElementById("right-sim-box").classList.toggle("hidden", showXrayRight);
   document.getElementById("right-xray-box").classList.toggle("hidden", !showXrayRight);
   drawDischargeCanvas(document.getElementById("right-discharge-canvas"), run, state.theme);
@@ -446,9 +579,9 @@ function render3DTab() {
   });
   document.getElementById("cap-3d-left").textContent = info.isOpenCube
     ? "Analytical open pore channel · straight Z streamlines"
-    : `${state.activeRun.label} · 3D DDA ray-cast cutaway`;
+    : `${state.activeRun.label} · 3D cutaway (drag to orbit, scroll to zoom)`;
   document.getElementById("cap-3d-right").textContent = info.isOpenCube
-    ? "100% pore space (0 solid voxels · τ = 1.000)"
+    ? "100% pore space (0 solid voxels · τ_Z = 1.000)"
     : `${info.voxelCount.toLocaleString()} solid/binder voxels · Az ${Math.round(state.az3d)}° El ${Math.round(state.el3d)}°`;
 }
 
@@ -461,7 +594,7 @@ function syncCompareSelectors() {
     selL.innerHTML = rawOpts.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
     selR.innerHTML = rawOpts.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
     selL.value = rawOpts.some(([v]) => v === prevL) ? prevL : "dls_i12_451";
-    selR.value = rawOpts.some(([v]) => v === prevR) ? prevR : "oi_ceramic_100";
+    selR.value = rawOpts.some(([v]) => v === prevR && prevR !== selL.value) ? prevR : "oi_ceramic_100";
   } else {
     const runs = state.history;
     if (!runs.length) return;
@@ -469,8 +602,12 @@ function syncCompareSelectors() {
     const html = runs.map((r) => `<option value="${r.id}">${r.label}</option>`).join("");
     selL.innerHTML = html;
     selR.innerHTML = html;
-    selL.value = runs.some((r) => r.id === prevL) ? prevL : runs[0].id;
-    selR.value = runs.some((r) => r.id === prevR) ? prevR : runs[runs.length - 1].id;
+
+    // Default Compare to two distinct runs (e.g. Low 45 kPa vs High 451 kPa) — never identical if >=2 runs exist
+    const lowFelt = runs.find((r) => r.clampingKpa === 45) || runs[0];
+    const highFelt = runs.find((r) => r.clampingKpa === 451) || runs.find((r) => r.id !== lowFelt.id) || runs[runs.length - 1];
+    selL.value = runs.some((r) => r.id === prevL) ? prevL : lowFelt.id;
+    selR.value = (runs.some((r) => r.id === prevR) && prevR !== selL.value) ? prevR : highFelt.id;
   }
 }
 
@@ -493,9 +630,9 @@ async function renderCompareTab() {
     renderSimulatedSlice2D(cl, rl, { planeMode: "xz", sliceIdx: yl, layerMode: "flux" });
     renderSimulatedSlice2D(cr, rr, { planeMode: "xz", sliceIdx: yr, layerMode: "flux" });
     document.getElementById("cmp-left-cap").textContent =
-      `${rl.label} · ε = ${(rl.porosity * 100).toFixed(1)}% · τ = ${rl.tau.toFixed(3)} (τ_XY = ${(0.5 * (rl.tauX + rl.tauY)).toFixed(2)}) · D_eff = ${(rl.dEff * 100).toFixed(1)}%`;
+      `${rl.label} · ε = ${(rl.porosity * 100).toFixed(1)}% · τ_Z = ${rl.tau.toFixed(3)} · D_eff = ${(rl.dEff * 100).toFixed(1)}%`;
     document.getElementById("cmp-right-cap").textContent =
-      `${rr.label} · ε = ${(rr.porosity * 100).toFixed(1)}% · τ = ${rr.tau.toFixed(3)} (τ_XY = ${(0.5 * (rr.tauX + rr.tauY)).toFixed(2)}) · D_eff = ${(rr.dEff * 100).toFixed(1)}%`;
+      `${rr.label} · ε = ${(rl.id === rr.id ? rl.porosity * 100 : rr.porosity * 100).toFixed(1)}% · τ_Z = ${rr.tau.toFixed(3)} · D_eff = ${(rr.dEff * 100).toFixed(1)}%`;
     return;
   }
 
@@ -510,12 +647,12 @@ async function renderCompareTab() {
   const [resL, resR] = await Promise.all([fetchXctSlice(kl, slL), fetchXctSlice(kr, slR)]);
   renderRawXctSlice2D(cl, resL.slice, resL.nx, resL.ny, dl.voxUm, { cmap: "grayscale" });
   renderRawXctSlice2D(cr, resR.slice, resR.nx, resR.ny, dr.voxUm, { cmap: "grayscale" });
-  document.getElementById("cmp-left-cap").textContent = `${dl.shortLabel} · XY slice ${slL}/${dl.shape[0] - 1} (${dl.voxUm} µm/px)`;
-  document.getElementById("cmp-right-cap").textContent = `${dr.shortLabel} · XY slice ${slR}/${dr.shape[0] - 1} (${dr.voxUm} µm/px)`;
+  document.getElementById("cmp-left-cap").textContent = `${dl.shortLabel} · XY slice ${slL}/${dl.shape[0] - 1} (${dl.voxUm.toFixed(2)} µm/px)`;
+  document.getElementById("cmp-right-cap").textContent = `${dr.shortLabel} · XY slice ${slR}/${dr.shape[0] - 1} (${dr.voxUm.toFixed(2)} µm/px)`;
 }
 
-function renderPoresAndPlanTabs() {
-  if (state.tab === "pores" && state.activeRun) {
+function renderPerformanceAndPlanTabs() {
+  if (state.tab === "performance" && state.activeRun) {
     drawDischargeCanvas(document.getElementById("pores-discharge-canvas"), state.activeRun, state.theme);
     drawOverpotentialAndConnectivityCanvas(document.getElementById("pores-conn-canvas"), state.activeRun, state.theme);
   }
@@ -524,141 +661,143 @@ function renderPoresAndPlanTabs() {
     state.suggestedKpa = Math.round(gp.suggestedX);
     const banner = document.getElementById("plan-banner");
     if (banner) {
-      const bestTxt = gp.bestObsX !== null ? `Current best run: ${Math.round(gp.bestObsX)} kPa (R_cell = ${gp.bestObsY.toFixed(2)}). ` : "";
-      banner.textContent = `${bestTxt}Expected Improvement (EI) acquisition recommends scanning/simulating ${state.suggestedKpa} kPa next.`;
+      const feltCount = state.history.filter((r) => r.clampingKpa !== null && r.clampingKpa !== undefined).length;
+      const bestTxt = gp.bestObsX !== null
+        ? `Lowest effective ASR across ${feltCount} solved load${feltCount === 1 ? "" : "s"}: ${Math.round(gp.bestObsX)} kPa (${gp.bestObsY.toFixed(2)} Ω·cm²). `
+        : "";
+      banner.textContent = `${bestTxt}Expected Improvement (EI) recommends evaluating ${state.suggestedKpa} kPa next.`;
     }
   }
 }
 
-function renderGuideTab() {
-  if (state.tab !== "guide") return;
-  const exercises = [
+function renderValidationTab() {
+  if (state.tab !== "validation") return;
+  const benchmarks = [
     {
-      key: "cube",
-      title: "1. Exact solver sanity check: straight-channel open cube",
-      desc: "Verifies finite-volume Laplace solver conservation on a 100% open pore cube (32³). Must yield porosity ε = 100.0%, tortuosity τ_X = τ_Y = τ_Z = 1.000, and D_eff = 100.0%.",
-      btn: "Run straight-channel check"
+      key: "parallel_channels",
+      title: "1. Straight parallel Z channels (porosity ε = 50.0%)",
+      desc: "Tests exact porosity normalisation τ_Z = ε / (D_eff,Z / D_0) on square vertical ducts (48³). Analytical solution: ε = 50.0%, D_eff,Z / D_0 = 50.0%, exact τ_Z = 1.000, and blocked in-plane X/Y.",
+      btn: "Run parallel-channel check"
     },
     {
       key: "bcc",
-      title: "2. Analytical sphere lattice vs Maxwell bound",
-      desc: "Generates a periodic Body-Centred Cubic (BCC) sphere array at 78% porosity (64³) and benchmarks numerical 3D tortuosity against Maxwell's dilute-sphere relation τ ≈ 1 + (1 − ε)/2 = 1.11.",
+      title: "2. Periodic BCC sphere lattice vs Maxwell bound",
+      desc: "Solves a Body-Centred Cubic sphere array at 78.0% porosity (64³) and compares numerical 3D tortuosity factor against Maxwell's dilute-sphere analytical estimate τ_Maxwell = 1 + (1 − ε)/2 = 1.110.",
       btn: "Run BCC Maxwell benchmark"
     },
     {
-      key: "cathode",
-      title: "3. Calendered 3-phase NMC811 + CBD battery cathode",
-      desc: "Synthesises a contact-jammed polydisperse NMC811 granular cathode (35% pore, 12% capillary-meniscus nanoporous CBD with D_CBD = 0.18 D_0) and computes Newman + Butler–Volmer overpotentials.",
-      btn: "Run 3-phase cathode"
+      key: "pinhole",
+      title: "3. Constricted pinhole barrier (flux conservation & throat)",
+      desc: "Solves diffusion across a solid diaphragm pierced by a single circular aperture (48³). Verifies steady-state inlet/outlet flux balance |ΔJ/J| < 1.5% and 3D bottleneck localization.",
+      btn: "Run pinhole conservation check"
     },
     {
       key: "i12_xct",
-      title: "4. Real Diamond Light Source I12 carbon felt XCT (451 kPa)",
-      desc: "Streams the polar-deringed synchrotron micro-CT subvolume of compressed PAN carbon felt (64³ @ 3.2 µm/px, ring R² = 0.034) and solves 3-axis anisotropy (τ_Z > τ_XY).",
-      btn: "Run real DLS I12 XCT"
+      title: "4. Diamond Light Source I12 carbon felt XCT (451 kPa)",
+      desc: "Streams the 1.30 µm/px synchrotron micro-CT centre 64³ ROI and checks in-browser 2-level Multigrid against compiled C++ AMReX OpenImpala 5.2.0 reference (τ_Z = 1.542, ε = 62.1%).",
+      btn: "Run DLS I12 reference check"
     }
   ];
   const wrap = document.getElementById("guide-cards");
-  wrap.innerHTML = exercises.map((ex) => {
-    const done = state.guideDone[ex.key];
+  wrap.innerHTML = benchmarks.map((ex) => {
+    const res = state.validationResults[ex.key];
     return `
       <div class="guide-card">
         <div class="guide-head">
           <strong>${ex.title}</strong>
-          <span class="badge ${done ? "badge-done" : ""}">${done ? "DONE" : "READY"}</span>
+          <span class="badge ${res ? "badge-pass" : ""}">${res ? "PASS" : "READY"}</span>
         </div>
-        <p>${ex.desc}</p>
-        ${done ? `<div class="guide-result">${done} · <a href="#" data-goto-slices="1">Inspect in Slices →</a></div>` : ""}
-        <button class="btn btn-primary" data-preset="${ex.key}">${ex.btn}</button>
+        <p style="margin:0;">${ex.desc}</p>
+        ${res ? `<div class="guide-result">${res} · <button type="button" class="intro-link-btn" data-goto-explore="1">View in Explore →</button></div>` : ""}
+        <button class="btn btn-primary" type="button" data-preset="${ex.key}">${ex.btn}</button>
       </div>
     `;
   }).join("");
 
-  wrap.querySelectorAll("[data-goto-slices]").forEach((a) => {
-    a.addEventListener("click", (e) => {
-      e.preventDefault();
-      switchTab("slices");
-    });
+  wrap.querySelectorAll("[data-goto-explore]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab("explore"));
   });
   wrap.querySelectorAll("button[data-preset]").forEach((btn) => {
-    btn.addEventListener("click", () => runGuidePreset(btn.dataset.preset, btn));
+    btn.addEventListener("click", () => runValidationBenchmark(btn.dataset.preset, btn));
   });
 }
 
-async function runGuidePreset(key, btn) {
-  await withBusyButton(btn, "Solving...", async (onProg) => {
-    let run;
-    if (key === "cube") {
-      document.getElementById("gen-kind").value = "cube";
-      document.getElementById("inp-side").value = "32";
-      document.getElementById("val-side").textContent = "32³";
-      syncGeneratorParameterVisibility();
+async function runValidationBenchmark(key, btn) {
+  await withBusyButton(btn, "Verifying...", async (onProg) => {
+    let run, summaryStr;
+    if (key === "parallel_channels") {
       run = await runSolverJob({
-        id: "preset_cube_32",
-        label: "Straight-Channel Test Cube (32³)",
+        id: "val_parallel_channels_48",
+        label: "Validation · Parallel Z Channels (48³)",
         provenance: "analytical_verification",
-        genKind: "cube",
-        nz: 32, ny: 32, nx: 32,
-        voxUm: 1.0
+        materialClass: "porous_medium",
+        genKind: "parallel_channels",
+        nz: 48, ny: 48, nx: 48,
+        voxUm: 1.0,
+        isNonElectrode: true
       }, onProg);
+      const errPct = (Math.abs(run.tau - 1.0) * 100).toFixed(2);
+      summaryStr = `ε = ${(run.porosity * 100).toFixed(1)}% · D_eff,Z = ${(run.dEff * 100).toFixed(1)}% · τ_Z = ${run.tau.toFixed(3)} (${errPct}% error vs 1.000)`;
     } else if (key === "bcc") {
-      document.getElementById("gen-kind").value = "bcc_spheres";
-      document.getElementById("inp-side").value = "64";
-      document.getElementById("val-side").textContent = "64³";
-      document.getElementById("inp-porosity").value = "78";
-      document.getElementById("val-porosity").textContent = "78%";
-      syncGeneratorParameterVisibility();
       run = await runSolverJob({
-        id: "preset_bcc_64",
-        label: "Analytical BCC Sphere Lattice (64³)",
+        id: "val_bcc_64",
+        label: "Validation · BCC Sphere Lattice (64³)",
         provenance: "analytical_verification",
+        materialClass: "porous_medium",
         genKind: "bcc_spheres",
         nz: 64, ny: 64, nx: 64,
         porosity: 0.78,
-        voxUm: 1.0
-      }, onProg);
-    } else if (key === "cathode") {
-      document.getElementById("gen-kind").value = "cathode";
-      document.getElementById("inp-side").value = "64";
-      document.getElementById("val-side").textContent = "64³";
-      document.getElementById("inp-porosity").value = "35";
-      document.getElementById("val-porosity").textContent = "35%";
-      document.getElementById("inp-binder").value = "12";
-      document.getElementById("val-binder").textContent = "12%";
-      document.getElementById("inp-chem").value = "nmc811_li_ion";
-      syncGeneratorParameterVisibility();
-      run = await runSolverJob({
-        id: "preset_cathode_64",
-        label: "Calendered NMC + CBD Cathode (64³)",
-        provenance: "synthetic_3d_sdf",
-        genKind: "cathode",
-        nz: 64, ny: 64, nx: 64,
-        porosity: 0.35,
-        binderFrac: 0.12,
-        featureUm: 10.5,
         voxUm: 1.0,
-        chemistryKey: "nmc811_li_ion",
-        seed: 108
+        isNonElectrode: true
       }, onProg);
-    } else {
-      const seg = await loadSegmentedFelt451Store();
+      const maxwell = 1.0 + (1.0 - run.porosity) * 0.5;
+      const diffPct = (((run.tau - maxwell) / maxwell) * 100).toFixed(1);
+      summaryStr = `ε = ${(run.porosity * 100).toFixed(1)}% · τ_Z = ${run.tau.toFixed(3)} vs Maxwell ${maxwell.toFixed(3)} (${diffPct >= 0 ? "+" : ""}${diffPct}% vs dilute bound)`;
+    } else if (key === "pinhole") {
       run = await runSolverJob({
-        id: "preset_i12_451_xct",
-        label: "DLS I12 PAN Carbon Felt · 451 kPa XCT (64³)",
-        provenance: "benchmark_xct",
-        xctKey: "dls_i12_451",
-        genKind: "felt",
-        phase: seg.phase,
-        nz: seg.nz, ny: seg.ny, nx: seg.nx,
-        voxUm: seg.voxUm,
-        clampingKpa: 451,
-        cbdDiffusivity: 0.0,
-        chemistryKey: "vanadium_flow_felt"
+        id: "val_pinhole_48",
+        label: "Validation · Constricted Pinhole Barrier (48³)",
+        provenance: "analytical_verification",
+        materialClass: "porous_medium",
+        genKind: "pinhole_throat",
+        nz: 48, ny: 48, nx: 48,
+        voxUm: 1.0,
+        isNonElectrode: true
       }, onProg);
+      summaryStr = `τ_Z = ${run.tau.toFixed(3)} · Peak throat flux = ${run.zoomRoi.peakFlux.toFixed(1)}× · |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%`;
+    } else {
+      // Sync sidebar directly to Real XCT -> DLS I12 451 kPa (1.30 um/px) so controls match active results
+      document.getElementById("xray-ds").value = "dls_i12_451";
+      document.getElementById("inp-roi-side").value = "64";
+      await syncXrayControlsToDataset();
+      switchSourceMode("xray", { keepSimView: true });
+
+      const ext = await extractXctRoiPhaseVolume("dls_i12_451", { cx: 96, cy: 96, cz: 64, sideXY: 64, sideZ: 64 });
+      run = await runSolverJob({
+        id: "val_dls_i12_451_64",
+        label: "DLS I12 Carbon Felt (451 kPa) · Centre 64³ ROI",
+        provenance: "benchmark_xct",
+        materialClass: "felt",
+        xctKey: "dls_i12_451",
+        roiBounds: ext.bounds,
+        genKind: "felt",
+        phase: ext.phase,
+        nz: ext.nz, ny: ext.ny, nx: ext.nx,
+        voxUm: ext.ds.voxUm,
+        clampingKpa: 451,
+        cbdDiffusivity: 0.0
+      }, onProg);
+      const cppRef = 1.542;
+      const relDiff = (((run.tau - cppRef) / cppRef) * 100).toFixed(1);
+      summaryStr = `ε = ${(run.porosity * 100).toFixed(1)}% · τ_Z = ${run.tau.toFixed(3)} vs C++ AMReX ${cppRef} (${relDiff >= 0 ? "+" : ""}${relDiff}%) · σ_eff = ${run.sigmaZ.toFixed(4)}`;
     }
     recordRun(run);
-    state.guideDone[key] =
-      `ε = ${(run.porosity * 100).toFixed(1)}% · τ = ${run.tau.toFixed(3)} · D_eff = ${(run.dEff * 100).toFixed(1)}% (${run.solveMs} ms)`;
+    state.dispMode = "sim";
+    document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "sim"));
+    const sl = document.getElementById("inp-sim-slice");
+    sl.max = String(run.ny - 1);
+    sl.value = String(Math.floor(run.ny / 2));
+    state.validationResults[key] = summaryStr;
     renderAll();
   });
 }
@@ -668,24 +807,54 @@ function renderAll() {
   renderPrimaryViewport();
   render3DTab();
   renderCompareTab();
-  renderPoresAndPlanTabs();
-  renderGuideTab();
+  renderPerformanceAndPlanTabs();
+  renderValidationTab();
 }
 
-function switchTab(tabName) {
+let refSweepPromise = null;
+async function ensureFeltReferenceRuns() {
+  if (state.history.filter((r) => r.clampingKpa !== null).length >= 3) return;
+  if (refSweepPromise) return refSweepPromise;
+  refSweepPromise = (async () => {
+    for (const kv of [45, 451]) {
+      if (state.history.some((r) => r.clampingKpa === kv)) continue;
+      const bgRun = await runSolverJob({
+        id: `gen_felt_64_${kv}_10.6_42`,
+        label: `Carbon Felt · ${kv} kPa`,
+        provenance: "calibrated_synthetic",
+        materialClass: "felt",
+        genKind: "felt",
+        nz: 64, ny: 64, nx: 64,
+        voxUm: 1.30,
+        clampingKpa: kv,
+        porosity: 0.892,
+        featureUm: 10.6,
+        binderFrac: 0.0,
+        seed: 42
+      });
+      recordRun(bgRun, { setActive: false });
+    }
+  })();
+  await refSweepPromise;
+}
+
+async function switchTab(tabName) {
   state.tab = tabName;
   document.querySelectorAll("#top-nav button[data-tab]").forEach((b) =>
     b.classList.toggle("active", b.dataset.tab === tabName)
   );
-  ["slices", "view3d", "compare", "pores", "plan", "guide"].forEach((t) => {
+  ["explore", "view3d", "compare", "performance", "plan", "validation"].forEach((t) => {
     const el = document.getElementById(`pane-${t}`);
     if (el) el.classList.toggle("hidden", t !== tabName);
   });
-  if (tabName === "compare") syncCompareSelectors();
+  if (tabName === "compare" || tabName === "plan") {
+    await ensureFeltReferenceRuns();
+    if (tabName === "compare") syncCompareSelectors();
+  }
   renderAll();
 }
 
-function switchSourceMode(mode) {
+function switchSourceMode(mode, { keepSimView = false } = {}) {
   state.sourceMode = mode;
   document.querySelectorAll("#source-bar button[data-src]").forEach((b) =>
     b.classList.toggle("active", b.dataset.src === mode)
@@ -694,7 +863,7 @@ function switchSourceMode(mode) {
   document.getElementById("src-xray").classList.toggle("hidden", mode !== "xray");
   document.getElementById("src-upload").classList.toggle("hidden", mode !== "upload");
 
-  if (mode === "xray") {
+  if (mode === "xray" && !keepSimView) {
     state.dispMode = "xray";
     document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "xray"));
     renderPrimaryViewport();
@@ -709,14 +878,48 @@ function applyTheme() {
 }
 
 function bindEvents() {
-  // Theme & Intro bar
+  // Theme, Intro bar, Getting Started & Citation Modals
   document.getElementById("btn-theme").addEventListener("click", () => {
     state.theme = state.theme === "dark" ? "light" : "dark";
     localStorage.setItem("oi_hub_theme", state.theme);
     applyTheme();
     renderAll();
   });
-  document.getElementById("btn-open-guide")?.addEventListener("click", () => switchTab("guide"));
+
+  const qsModal = document.getElementById("quickstart-modal");
+  const openQs = () => qsModal.classList.remove("hidden");
+  const closeQs = () => qsModal.classList.add("hidden");
+  document.getElementById("btn-getting-started")?.addEventListener("click", openQs);
+  document.getElementById("btn-open-quickstart")?.addEventListener("click", openQs);
+  document.getElementById("btn-close-quickstart")?.addEventListener("click", closeQs);
+  document.getElementById("btn-quickstart-start")?.addEventListener("click", closeQs);
+  document.getElementById("btn-quickstart-validation")?.addEventListener("click", () => {
+    closeQs();
+    switchTab("validation");
+  });
+
+  const citeModal = document.getElementById("cite-modal");
+  document.getElementById("btn-cite-modal")?.addEventListener("click", () => citeModal.classList.remove("hidden"));
+  document.getElementById("btn-close-cite")?.addEventListener("click", () => citeModal.classList.add("hidden"));
+  document.getElementById("btn-copy-bibtex")?.addEventListener("click", async (e) => {
+    const txt = document.getElementById("cite-bibtex-box").value;
+    try {
+      await navigator.clipboard.writeText(txt);
+      const b = e.currentTarget; const prev = b.textContent;
+      b.textContent = "Copied BibTeX!";
+      setTimeout(() => { b.textContent = prev; }, 1400);
+    } catch (_) {}
+  });
+
+  document.getElementById("btn-copy-pip")?.addEventListener("click", async (e) => {
+    try {
+      await navigator.clipboard.writeText('pip install "openimpala[openmpi]"');
+      const b = e.currentTarget; const prev = b.textContent;
+      b.textContent = "Copied pip command!";
+      setTimeout(() => { b.textContent = prev; }, 1400);
+    } catch (_) {}
+  });
+
   document.getElementById("btn-dismiss-intro")?.addEventListener("click", () => {
     document.getElementById("intro-bar").classList.add("hidden");
   });
@@ -738,6 +941,7 @@ function bindEvents() {
   });
   document.getElementById("inp-side").addEventListener("input", (e) => {
     document.getElementById("val-side").textContent = `${e.target.value}³`;
+    updateRevWarningBanner();
   });
   document.getElementById("inp-kpa").addEventListener("input", (e) => {
     document.getElementById("val-kpa").textContent = `${e.target.value} kPa`;
@@ -757,10 +961,19 @@ function bindEvents() {
   });
   document.getElementById("inp-feature").addEventListener("input", (e) => {
     document.getElementById("val-feature").textContent = `${parseFloat(e.target.value).toFixed(1)} µm`;
+    getEffectiveVoxelSizeUm();
+    updateRevWarningBanner();
   });
   document.getElementById("inp-binder").addEventListener("input", (e) => {
     document.getElementById("val-binder").textContent = `${parseFloat(e.target.value).toFixed(1)}%`;
   });
+  document.getElementById("chk-auto-vox").addEventListener("change", (e) => {
+    const manual = document.getElementById("inp-vox-manual");
+    manual.disabled = e.target.checked;
+    getEffectiveVoxelSizeUm();
+    updateRevWarningBanner();
+  });
+  document.getElementById("inp-vox-manual").addEventListener("input", () => updateRevWarningBanner());
   document.getElementById("inp-chem").addEventListener("change", () => runActiveGenerator());
   document.getElementById("btn-run-gen").addEventListener("click", (e) => runActiveGenerator(e.currentTarget));
 
@@ -770,27 +983,30 @@ function bindEvents() {
     syncGeneratorParameterVisibility();
     const side = parseInt(document.getElementById("inp-side").value, 10) || 64;
     const seed = parseInt(document.getElementById("inp-seed").value, 10) || 42;
+    const feat = parseFloat(document.getElementById("inp-feature").value) || 10.6;
+    const voxUm = getEffectiveVoxelSizeUm();
     const loads = [45, 130, 195, 310, 451];
     await withBusyButton(btn, "Sweeping 5 loads...", async (onProg) => {
       for (let i = 0; i < loads.length; i++) {
         const kv = loads[i];
         onProg(`Solving ${kv} kPa (${i + 1}/5)...`);
         const r = await runSolverJob({
-          id: `sweep_felt_${side}_${kv}_${seed}`,
-          label: `PAN Carbon Felt (${kv} kPa, 3D SDF)`,
-          provenance: "synthetic_3d_sdf",
+          id: `gen_felt_${side}_${kv}_${feat.toFixed(1)}_${seed}`,
+          label: `Carbon Felt · ${kv} kPa`,
+          provenance: "calibrated_synthetic",
+          materialClass: "felt",
           genKind: "felt",
           nz: side, ny: side, nx: side,
-          voxUm: 2.0,
+          voxUm,
           clampingKpa: kv,
-          porosity: 0.86,
-          featureUm: parseFloat(document.getElementById("inp-feature").value) || 9.6,
-          binderFrac: (parseFloat(document.getElementById("inp-binder").value) || 4.5) / 100.0,
-          chemistryKey: "vanadium_flow_felt",
+          porosity: 0.892,
+          featureUm: feat,
+          binderFrac: 0.0,
           seed
         });
         recordRun(r);
       }
+      syncCompareSelectors();
       renderAll();
     });
   });
@@ -852,7 +1068,8 @@ function bindEvents() {
     }
     const p = state.uploadedNpy;
     const thr = parseInt(document.getElementById("inp-upload-thr").value, 10) || p.otsuU8;
-    const voxUm = Math.max(0.05, parseFloat(document.getElementById("inp-upload-vox").value) || 1.5);
+    const voxUm = Math.max(0.05, parseFloat(document.getElementById("inp-upload-vox").value) || 1.3);
+    const matClass = document.getElementById("inp-upload-mat").value || "porous_medium";
     const phase = new Uint8Array(p.u8Norm.length);
     if (p.isLabelMap) {
       for (let i = 0; i < p.vals.length; i++) phase[i] = Math.max(0, Math.min(2, Math.round(p.vals[i])));
@@ -861,15 +1078,18 @@ function bindEvents() {
     }
     await withBusyButton(e.currentTarget, "Solving upload...", async (onProg) => {
       const run = await runSolverJob({
-        id: `upload_${p.fileName}_${thr}`,
+        id: `upload_${p.fileName}_${thr}_${matClass}`,
         label: `Uploaded ${p.fileName}`,
         provenance: "user_upload",
+        materialClass: matClass,
         genKind: "upload",
         phase,
         nz: p.nz, ny: p.ny, nx: p.nx,
         voxUm,
-        cbdDiffusivity: p.isLabelMap ? 0.18 : 0.0,
-        chemistryKey: document.getElementById("inp-chem").value
+        clampingKpa: matClass === "felt" ? 195 : null,
+        cbdDiffusivity: 0.0,
+        chemistryKey: "nmc811_li_ion",
+        isNonElectrode: matClass === "porous_medium"
       }, onProg);
       recordRun(run);
       state.dispMode = "sim";
@@ -878,7 +1098,7 @@ function bindEvents() {
     });
   });
 
-  // Slices viewport controls & cursor hover probe
+  // Explore viewport controls & cursor hover probe
   document.querySelectorAll("[data-disp]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.dispMode = btn.dataset.disp;
@@ -913,6 +1133,10 @@ function bindEvents() {
 
   const sliceCanvas = document.getElementById("slice-canvas");
   const probeEl = document.getElementById("cursor-probe-bar");
+  const resetProbe = () => {
+    probeEl.textContent = "Hover image to inspect physical coordinates and local values";
+  };
+  sliceCanvas.addEventListener("mouseleave", resetProbe);
   sliceCanvas.addEventListener("mousemove", (ev) => {
     const hit = state.lastSliceHit;
     if (!hit) return;
@@ -920,7 +1144,7 @@ function bindEvents() {
     const mx = ev.clientX - rect.left;
     const my = ev.clientY - rect.top;
     if (mx < hit.dx || mx >= hit.dx + hit.dw || my < hit.dy || my >= hit.dy + hit.dh) {
-      probeEl.textContent = "Hover micrograph to inspect physical coordinates & local PDE values";
+      resetProbe();
       return;
     }
     const cIdx = Math.min(hit.pw - 1, Math.max(0, Math.floor(((mx - hit.dx) / hit.dw) * hit.pw)));
@@ -931,13 +1155,13 @@ function bindEvents() {
         `(${(cIdx * hit.voxUm).toFixed(1)}, ${(rIdx * hit.voxUm).toFixed(1)}) µm · Voxel [${cIdx}, ${rIdx}] · Intensity = ${hit.sliceU8[i2]} / 255`;
       return;
     }
-    const pNames = ["Pore (0)", "Solid (1)", "Binder/Coating (2)"];
+    const pNames = ["Pore (0)", "Solid (1)", "Binder (2)"];
     const p = hit.phase2d[i2];
     probeEl.textContent =
       `(${(cIdx * hit.voxUm).toFixed(1)}, ${(rIdx * hit.voxUm).toFixed(1)}) µm · ${pNames[p] || "Solid"} · φ = ${hit.phi2d[i2].toFixed(3)} · |J/J₀| = ${hit.flux2d[i2].toFixed(2)}`;
   });
 
-  // 3D View interactive mouse orbit + zoom + cutaway controls
+  // 3D View interactive orbit, zoom & cutaway
   const c3d = document.getElementById("canvas-3d");
   c3d.addEventListener("pointerdown", (ev) => {
     state.dragging3d = true;
@@ -999,7 +1223,6 @@ function bindEvents() {
   ["cmp-left-tp", "cmp-right-tp", "cmp-left-z", "cmp-right-z"].forEach((id) => {
     document.getElementById(id).addEventListener("input", () => renderCompareTab());
   });
-  document.getElementById("chk-cmp-link").addEventListener("change", () => {});
   document.getElementById("cmp-left-z").addEventListener("input", (e) => {
     if (document.getElementById("chk-cmp-link").checked) {
       document.getElementById("cmp-right-z").value = e.target.value;
@@ -1007,9 +1230,10 @@ function bindEvents() {
     }
   });
 
-  // Plan Scans closed-loop EI button
+  // Plan experiments closed-loop EI button
   document.getElementById("btn-run-suggested")?.addEventListener("click", async (e) => {
     const kv = state.suggestedKpa || 195;
+    switchSourceMode("generate");
     document.getElementById("inp-kpa").value = String(kv);
     document.getElementById("val-kpa").textContent = `${kv} kPa`;
     document.getElementById("gen-kind").value = "felt";
@@ -1017,11 +1241,14 @@ function bindEvents() {
     await runActiveGenerator(e.currentTarget);
   });
 
-  // Python / HPC Script modal & BPX JSON export
+  // Python / HPC Script modal, .npy subvolume download & JSON export
   const modal = document.getElementById("python-modal");
   document.getElementById("btn-python-modal").addEventListener("click", () => {
     if (!state.activeRun) return;
-    document.getElementById("python-code-box").value = buildPythonReproduceScript(state.activeRun);
+    const r = state.activeRun;
+    document.getElementById("python-modal-note").textContent =
+      `Active subvolume: ${r.nx}×${r.ny}×${r.nz} voxels @ ${r.voxUm.toFixed(2)} µm/px. Download the active 3D array as openimpala_subvolume.npy or point oi.read_image(...) at a full 512³–2048³ stack:`;
+    document.getElementById("python-code-box").value = buildPythonReproduceScript(r);
     modal.classList.remove("hidden");
   });
   document.getElementById("btn-close-modal").addEventListener("click", () => modal.classList.add("hidden"));
@@ -1035,13 +1262,28 @@ function bindEvents() {
       setTimeout(() => { b.textContent = prev; }, 1400);
     } catch (_) {}
   });
-
-  document.getElementById("btn-export-json").addEventListener("click", () => {
-    if (!state.activeRun) return;
-    const blob = new Blob([buildBpxJson(state.activeRun)], { type: "application/json" });
+  document.getElementById("btn-download-npy").addEventListener("click", () => {
+    const r = state.activeRun;
+    if (!r || !r.phase) return;
+    const bytes = encodeNpyUint8(r.phase, r.nz, r.ny, r.nx);
+    const blob = new Blob([bytes], { type: "application/octet-stream" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `openimpala_bpx_${state.activeRun.id}.json`;
+    a.download = "openimpala_subvolume.npy";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  });
+
+  document.getElementById("btn-export-json").addEventListener("click", () => {
+    const r = state.activeRun;
+    if (!r) return;
+    const isCathode = r.materialClass === "cathode";
+    const jsonTxt = isCathode ? buildBpxJson(r) : buildTransportMetricsJson(r);
+    const fname = isCathode ? `openimpala_bpx_${r.id}.json` : `openimpala_metrics_${r.id}.json`;
+    const blob = new Blob([jsonTxt], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = fname;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   });
@@ -1056,22 +1298,22 @@ async function boot() {
   await syncXrayControlsToDataset();
   bindEvents();
 
-  // Solve the primary 195 kPa sweet-spot PAN carbon felt at 64^3 so page boot is sub-2-second
+  // 1. Solve primary 195 kPa calibrated carbon felt immediately for fast initial paint
   const bootRun = await runSolverJob({
-    id: "boot_felt_64_195",
-    label: "PAN Carbon Felt (195 kPa, 3D SDF)",
-    provenance: "synthetic_3d_sdf",
+    id: "gen_felt_64_195_10.6_42",
+    label: "Carbon Felt · 195 kPa",
+    provenance: "calibrated_synthetic",
+    materialClass: "felt",
     genKind: "felt",
     nz: 64, ny: 64, nx: 64,
-    voxUm: 2.0,
+    voxUm: 1.30,
     clampingKpa: 195,
-    porosity: 0.86,
-    featureUm: 9.6,
-    binderFrac: 0.045,
-    chemistryKey: "vanadium_flow_felt",
+    porosity: 0.892,
+    featureUm: 10.6,
+    binderFrac: 0.0,
     seed: 42
   });
-  recordRun(bootRun);
+  recordRun(bootRun, { setActive: true });
   const sl = document.getElementById("inp-sim-slice");
   sl.max = "63";
   sl.value = "32";

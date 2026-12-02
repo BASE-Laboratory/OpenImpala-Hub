@@ -1,11 +1,12 @@
 /**
- * Instrument-grade 2D Canvas Renderers (`Slices`, `Compare`, `Discharge & Overpotentials`, `Bayesian GP Planner`).
+ * Instrument-grade 2D Canvas Renderers (`Explore`, `Compare`, `Cell performance`, `Plan experiments`).
  *
  * Includes:
  * - HiDPI retina scaling (`prepCanvas`),
- * - Sub-pixel bilinear PDE field interpolation inside pores with crisp bevel-shaded solid & meniscus phases,
- * - Calibrated physical `µm` scale bar + quantitative vertical colorbar + `Zoom-ROI #1` bottleneck box,
- * - Live mouse-hover coordinate & field probe (`x, y, z [µm] · Phase · φ · |J/J0|`).
+ * - Sub-pixel bilinear PDE field interpolation inside pores with shaded solid & binder phases,
+ * - Calibrated physical `µm` scale bar + quantitative vertical colorbar + bottleneck ROI box,
+ * - Material-locked `VRFB` polarization / ASR charts vs `Li-ion` galvanostatic C-rate / overpotential charts,
+ * - Matérn-5/2 GP planner with round ticks, `Ω·cm²` units, and observed session runs.
  */
 
 import { fitMatern52GaussianProcess } from "./electrochem.js";
@@ -63,15 +64,15 @@ function drawScaleBar(c, box, fovWidthUm) {
   const barUm = niceScaleBarUm(fovWidthUm);
   const barPx = (barUm / fovWidthUm) * box.dw;
   if (barPx < 18 || barPx > box.dw * 0.6) return;
-  const x1 = box.dx + box.dw - 12;
+  const x1 = box.dx + box.dw - 10;
   const x0 = x1 - barPx;
-  const y = box.dy + box.dh - 12;
+  const y = box.dy + box.dh - 11;
 
-  c.fillStyle = "rgba(6, 8, 13, 0.78)";
-  c.fillRect(x0 - 7, y - 18, barPx + 14, 23);
+  c.fillStyle = "rgba(6, 8, 13, 0.80)";
+  c.fillRect(x0 - 6, y - 17, barPx + 12, 22);
   c.strokeStyle = "rgba(226, 232, 240, 0.28)";
   c.lineWidth = 1;
-  c.strokeRect(x0 - 7, y - 18, barPx + 14, 23);
+  c.strokeRect(x0 - 6, y - 17, barPx + 12, 22);
 
   c.strokeStyle = "#F8FAFC";
   c.lineWidth = 2.5;
@@ -81,7 +82,7 @@ function drawScaleBar(c, box, fovWidthUm) {
   c.stroke();
 
   c.fillStyle = "#F8FAFC";
-  c.font = "600 10.5px IBM Plex Mono, monospace";
+  c.font = "600 10px IBM Plex Mono, monospace";
   const label = `${barUm} µm`;
   const tw = c.measureText(label).width;
   c.fillText(label, x0 + (barPx - tw) * 0.5, y - 5);
@@ -174,8 +175,7 @@ export function renderSimulatedSlice2D(canvas, run, {
     vmax = Math.max(1.25, fluxSample[Math.min(fluxSample.length - 1, Math.floor(fluxSample.length * 0.992))]);
   }
 
-  // Reserve 68 px on right for colorbar
-  const cbarReserve = 72;
+  const cbarReserve = 70;
   const availW = Math.max(120, w - cbarReserve - 16);
   const availH = Math.max(120, h - 16);
   const scale = Math.min(availW / pw, availH / ph);
@@ -184,7 +184,6 @@ export function renderSimulatedSlice2D(canvas, run, {
   const dx = Math.floor((availW - dw) * 0.5) + 8;
   const dy = Math.floor((h - dh) * 0.5);
 
-  // Render crisp sub-pixel upsampled micrograph so phases have smooth anti-aliased/beveled boundaries & pores interpolate smoothly
   const off = document.createElement("canvas");
   off.width = dw;
   off.height = dh;
@@ -213,7 +212,6 @@ export function renderSimulatedSlice2D(canvas, run, {
       const outOff = (py * dw + px) * 4;
 
       if (pNear === 1) {
-        // Subtle directional micrograph shading on solid fibres/particles so grain boundaries read clearly
         const pUp = phase2d[Math.max(0, rNear - 1) * pw + cNear];
         const pDn = phase2d[Math.min(ph - 1, rNear + 1) * pw + cNear];
         const pLf = phase2d[rNear * pw + Math.max(0, cNear - 1)];
@@ -230,12 +228,11 @@ export function renderSimulatedSlice2D(canvas, run, {
       } else {
         let val = field2d[iNear];
         if (smoothPores) {
-          // Bilinear sample strictly over conducting neighbours (avoiding zero bleed from insulating solid walls)
           const idxs = [r0 * pw + c0, r0 * pw + c1, r1 * pw + c0, r1 * pw + c1];
           const wts = [(1 - fy) * (1 - fx), (1 - fy) * fx, fy * (1 - fx), fy * fx];
           let vSum = 0.0, wSum = 0.0;
           for (let k = 0; k < 4; k++) {
-            if (phase2d[idxs[k]] !== 1) {
+            if (phase2d[idxs[k]] === 0 || (phase2d[idxs[k]] === 2 && run.cbdDiffusivity > 0.01)) {
               vSum += field2d[idxs[k]] * wts[k];
               wSum += wts[k];
             }
@@ -245,7 +242,6 @@ export function renderSimulatedSlice2D(canvas, run, {
         const norm = layerMode === "flux" ? val / vmax : val;
         const [cr, cg, cb] = cmapRGB(norm, cmapName);
         if (pNear === 2) {
-          // Tint nanoporous CBD meniscus subtly cyan while preserving local diffusive flux brightness
           data[outOff]     = Math.round(cr * 0.62 + 56 * 0.38);
           data[outOff + 1] = Math.round(cg * 0.62 + 189 * 0.38);
           data[outOff + 2] = Math.round(cb * 0.62 + 248 * 0.38);
@@ -263,9 +259,8 @@ export function renderSimulatedSlice2D(canvas, run, {
   c.lineWidth = 1;
   c.strokeRect(dx, dy, dw, dh);
 
-  // Overlay 3D Flux-Bottleneck Zoom-ROI #1 when slice intersects ROI bounds
   const roi = run.zoomRoi;
-  if (showZoomRoi && roi && run.porosity < 0.98 && run.tau < 50) {
+  if (showZoomRoi && roi && run.porosity < 0.98 && run.tau < 50 && run.genKind !== "parallel_channels") {
     let hit = false, rx0 = 0, ry0 = 0, rw = 0, rh = 0;
     if (planeMode === "xy" && sIdx >= roi.z0 && sIdx < roi.z1) {
       hit = true;
@@ -287,7 +282,7 @@ export function renderSimulatedSlice2D(canvas, run, {
       c.setLineDash([5, 4]);
       c.strokeRect(rx0, ry0, rw, rh);
       c.setLineDash([]);
-      const tag = `Bottleneck ROI (peak ${roi.peakFlux.toFixed(1)}×)`;
+      const tag = `Bottleneck (${roi.peakFlux.toFixed(1)}×)`;
       c.font = "600 10px IBM Plex Mono, monospace";
       const tw = c.measureText(tag).width + 10;
       const ty = Math.max(dy + 4, ry0 - 19);
@@ -300,26 +295,30 @@ export function renderSimulatedSlice2D(canvas, run, {
     }
   }
 
-  // Inlet / Outlet boundary labels on through-thickness planes
+  // Adaptive Inlet / Outlet boundary labels so narrow Compare canvases never clip pills
   if (planeMode !== "xy") {
-    c.font = "600 10.5px IBM Plex Mono, monospace";
-    const drawPill = (txt, py) => {
-      const tw = c.measureText(txt).width + 12;
-      c.fillStyle = "rgba(5, 8, 14, 0.80)";
-      c.fillRect(dx + 8, py, tw, 18);
-      c.strokeStyle = "rgba(56, 189, 248, 0.62)";
+    const compact = dw < 290;
+    c.font = compact ? "600 9.5px IBM Plex Mono, monospace" : "600 10px IBM Plex Mono, monospace";
+    const inTxt = compact ? "↓ Inlet (φ = 1)" : "↓ Inlet (Z = top, φ = 1)";
+    const outTxt = compact ? "↓ Outlet (φ = 0)" : "↓ Outlet (Z = 0, φ = 0)";
+    const drawPill = (txt, py, maxWidthPx) => {
+      const tw = Math.min(maxWidthPx, c.measureText(txt).width + 10);
+      c.fillStyle = "rgba(5, 8, 14, 0.82)";
+      c.fillRect(dx + 6, py, tw, 17);
+      c.strokeStyle = "rgba(56, 189, 248, 0.58)";
       c.lineWidth = 1;
-      c.strokeRect(dx + 8, py, tw, 18);
+      c.strokeRect(dx + 6, py, tw, 17);
       c.fillStyle = "#E2E8F0";
-      c.fillText(txt, dx + 14, py + 12.5);
+      c.fillText(txt, dx + 11, py + 12);
     };
-    drawPill("↓ Ion inlet (Z = top, φ = 1)", dy + 8);
-    drawPill("↓ Ion outlet (Z = 0, φ = 0)", dy + dh - 26);
+    drawPill(inTxt, dy + 6, dw - 12);
+    // Keep bottom outlet pill clear of bottom-right scale bar on compact panels
+    drawPill(outTxt, dy + dh - 23, Math.max(96, dw - 96));
   }
 
   drawScaleBar(c, { dx, dy, dw, dh }, pw * run.voxUm);
 
-  const cbarX = dx + dw + 14;
+  const cbarX = dx + dw + 12;
   const cbarY = dy + 18;
   const cbarH = Math.max(90, dh - 32);
   drawVerticalColorbar(
@@ -347,7 +346,7 @@ export function renderRawXctSlice2D(canvas, sliceU8, nx, ny, voxUm, {
   c.fillStyle = "#07090E";
   c.fillRect(0, 0, w, h);
 
-  const cbarReserve = 72;
+  const cbarReserve = 70;
   const availW = Math.max(120, w - cbarReserve - 16);
   const availH = Math.max(120, h - 16);
   const scale = Math.min(availW / nx, availH / ny);
@@ -378,47 +377,150 @@ export function renderRawXctSlice2D(canvas, sliceU8, nx, ny, voxUm, {
     c.strokeStyle = "#38BDF8";
     c.lineWidth = 2.2;
     c.strokeRect(dx + x0 * sx, dy + y0 * sy, bw * sx, bh * sy);
-    c.fillStyle = "rgba(8, 15, 28, 0.82)";
-    c.fillRect(dx + x0 * sx, Math.max(dy + 2, dy + y0 * sy - 18), 116, 16);
-    c.fillStyle = "#38BDF8";
+    const boxUm = Math.round(bw * voxUm);
+    const lbl = `ROI ${bw}³ px (${boxUm} µm)`;
     c.font = "600 10px IBM Plex Mono, monospace";
-    c.fillText(`3D ROI (${bw}×${bh} px)`, dx + x0 * sx + 5, Math.max(dy + 13, dy + y0 * sy - 6));
+    const lw = c.measureText(lbl).width + 10;
+    c.fillStyle = "rgba(8, 15, 28, 0.84)";
+    c.fillRect(dx + x0 * sx, Math.max(dy + 2, dy + y0 * sy - 18), lw, 16);
+    c.fillStyle = "#38BDF8";
+    c.fillText(lbl, dx + x0 * sx + 5, Math.max(dy + 13, dy + y0 * sy - 6));
   }
 
   drawScaleBar(c, { dx, dy, dw, dh }, nx * voxUm);
-  drawVerticalColorbar(c, dx + dw + 14, dy + 18, 12, Math.max(90, dh - 32), cmap, 0, 255, "I [u8]", false);
+  drawVerticalColorbar(c, dx + dw + 12, dy + 18, 12, Math.max(90, dh - 32), cmap, 0, 255, "I [u8]", false);
 
   return { dx, dy, dw, dh, pw: nx, ph: ny, voxUm, sliceU8 };
 }
 
 export function drawDischargeCanvas(canvas, run, theme = "light") {
-  const cssH = canvas.id === "pores-discharge-canvas" ? 285 : 192;
+  const cssH = canvas.id === "pores-discharge-canvas" ? 290 : 196;
   const { c, w, h } = prepCanvas(canvas, cssH);
   const fg = theme === "dark" ? "#E5DADA" : "#2F3E46";
-  const muted = theme === "dark" ? "rgba(229,218,218,0.70)" : "rgba(47,62,70,0.72)";
+  const muted = theme === "dark" ? "rgba(229,218,218,0.72)" : "rgba(47,62,70,0.74)";
   const grid = theme === "dark" ? "rgba(229,218,218,0.14)" : "rgba(47,62,70,0.14)";
   const acc = theme === "dark" ? "#6EA8FE" : "#0035F5";
   c.clearRect(0, 0, w, h);
-  const padL = 54, padR = 14, padT = 22, padB = 30;
+  const padL = 54, padR = 14, padT = 26, padB = 32;
   const pw = w - padL - padR, ph = h - padT - padB;
 
-  if (run.isNonElectrode && run.zPorosity && run.zPorosity.length > 1) {
-    c.font = "10.5px IBM Plex Mono, monospace";
-    [0, 50, 100].forEach((yv) => {
-      const py = padT + ((100 - yv) / 100) * ph;
-      c.strokeStyle = grid; c.lineWidth = 1;
+  // Mode A: Carbon felt VRFB polarization curve (Cell voltage V vs Current density mA/cm²)
+  if (run.materialClass === "felt" && run.vrfb) {
+    const vTop = 1.90, vBot = 0.80;
+    c.font = "10px IBM Plex Mono, monospace";
+    [1.8, 1.6, 1.4, 1.2, 1.0, 0.8].forEach((vt) => {
+      const py = padT + ((vTop - vt) / (vTop - vBot)) * ph;
+      c.strokeStyle = vt === 1.4 ? "rgba(148,163,184,0.42)" : grid;
+      c.lineWidth = 1;
       c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
-      c.fillStyle = muted; c.fillText(`${yv}%`, 16, py + 3.5);
+      c.fillStyle = muted;
+      c.fillText(`${vt.toFixed(1)} V`, 14, py + 3.5);
     });
-    const zLen = run.zPorosity.length;
-    [0, Math.floor((zLen - 1) / 2), zLen - 1].forEach((zv, idx) => {
-      const px = padL + (zv / Math.max(1, zLen - 1)) * pw;
+    [0, 100, 200, 300].forEach((jt) => {
+      const px = padL + (jt / 300) * pw;
       c.strokeStyle = grid; c.beginPath(); c.moveTo(px, padT); c.lineTo(px, h - padB); c.stroke();
-      c.fillStyle = muted; c.fillText(`z=${zv}`, px - (idx === 2 ? 28 : (idx === 1 ? 14 : 2)), h - padB + 13);
+      c.fillStyle = muted;
+      c.fillText(`${jt}`, px - (jt === 300 ? 20 : (jt === 0 ? 3 : 10)), h - padB + 13);
     });
     c.strokeStyle = "rgba(128,128,128,0.34)";
     c.strokeRect(padL, padT, pw, ph);
 
+    // Charge curve
+    c.beginPath(); c.strokeStyle = "#0EA5E9"; c.lineWidth = 2.1;
+    run.vrfb.polPts.forEach((pt, idx) => {
+      const px = padL + (pt.jMaCm2 / 300) * pw;
+      const py = padT + ((vTop - Math.min(vTop, pt.vChg)) / (vTop - vBot)) * ph;
+      if (idx === 0) c.moveTo(px, py); else c.lineTo(px, py);
+    });
+    c.stroke();
+
+    // Discharge curve
+    c.beginPath(); c.strokeStyle = acc; c.lineWidth = 2.3;
+    run.vrfb.polPts.forEach((pt, idx) => {
+      const px = padL + (pt.jMaCm2 / 300) * pw;
+      const py = padT + ((vTop - Math.max(vBot, pt.vDis)) / (vTop - vBot)) * ph;
+      if (idx === 0) c.moveTo(px, py); else c.lineTo(px, py);
+    });
+    c.stroke();
+
+    c.font = "600 10px Montserrat, sans-serif";
+    c.fillStyle = acc; c.fillText("— Discharge V(J)", padL + 2, 15);
+    c.fillStyle = "#0EA5E9"; c.fillText("— Charge V(J)", padL + 114, 15);
+
+    c.save();
+    c.translate(11, padT + ph / 2 + 26);
+    c.rotate(-Math.PI / 2);
+    c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
+    c.fillText("Voltage [V]", 0, 0);
+    c.restore();
+
+    c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
+    c.fillText("Current density [mA/cm²]", padL + Math.max(0, pw / 2 - 66), h - 4);
+    return;
+  }
+
+  // Mode B: Li-ion cathode galvanostatic discharge (0.5C, 1C, 2C, 4C)
+  if (run.materialClass === "cathode" && run.echem) {
+    const ec = run.echem;
+    const vTop = ec.vPlotTop, vBot = ec.vPlotBot;
+    c.font = "10px IBM Plex Mono, monospace";
+    ec.yTicks.forEach((vt) => {
+      const py = padT + ((vTop - vt) / (vTop - vBot)) * ph;
+      c.strokeStyle = grid; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
+      c.fillStyle = muted;
+      c.fillText(`${vt.toFixed(1)} V`, 14, py + 3.5);
+    });
+    [0, 50, 100].forEach((xt) => {
+      const px = padL + (xt / 100) * pw;
+      c.strokeStyle = grid; c.beginPath(); c.moveTo(px, padT); c.lineTo(px, h - padB); c.stroke();
+      c.fillStyle = muted; c.fillText(`${xt}%`, px - (xt === 100 ? 22 : (xt === 50 ? 10 : 4)), h - padB + 13);
+    });
+    c.strokeStyle = "rgba(128,128,128,0.34)";
+    c.strokeRect(padL, padT, pw, ph);
+
+    c.save();
+    c.translate(11, padT + ph / 2 + 28);
+    c.rotate(-Math.PI / 2);
+    c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
+    c.fillText("Voltage [V]", 0, 0);
+    c.restore();
+
+    const cols = [fg, acc, "#0EA5E9", "#D90429"];
+    ec.curves.forEach((cv, idx) => {
+      c.beginPath(); c.strokeStyle = cols[idx % cols.length]; c.lineWidth = 2.2;
+      for (let i = 0; i < cv.capPts.length; i++) {
+        const px = padL + (cv.capPts[i] / 100) * pw;
+        const py = padT + ((vTop - Math.max(vBot, Math.min(vTop, cv.voltPts[i]))) / (vTop - vBot)) * ph;
+        if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
+      }
+      c.stroke();
+      c.fillStyle = cols[idx % cols.length]; c.font = "600 10px Montserrat, sans-serif";
+      c.fillText(`${cv.cRate}C`, padL + 4 + idx * 46, 15);
+    });
+    c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
+    c.fillText("Delivered capacity (%)", padL + Math.max(0, pw / 2 - 58), h - 4);
+    return;
+  }
+
+  // Mode C: Non-electrode porous medium Z slice porosity & flux profile
+  const zLen = run.zPorosity?.length || 2;
+  c.font = "10px IBM Plex Mono, monospace";
+  [0, 50, 100].forEach((yv) => {
+    const py = padT + ((100 - yv) / 100) * ph;
+    c.strokeStyle = grid; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
+    c.fillStyle = muted; c.fillText(`${yv}%`, 16, py + 3.5);
+  });
+  [0, Math.floor((zLen - 1) / 2), zLen - 1].forEach((zv, idx) => {
+    const px = padL + (zv / Math.max(1, zLen - 1)) * pw;
+    c.strokeStyle = grid; c.beginPath(); c.moveTo(px, padT); c.lineTo(px, h - padB); c.stroke();
+    c.fillStyle = muted; c.fillText(`z=${zv}`, px - (idx === 2 ? 28 : (idx === 1 ? 14 : 2)), h - padB + 13);
+  });
+  c.strokeStyle = "rgba(128,128,128,0.34)";
+  c.strokeRect(padL, padT, pw, ph);
+
+  if (run.zPorosity) {
     c.beginPath(); c.strokeStyle = acc; c.lineWidth = 2.2;
     for (let z = 0; z < zLen; z++) {
       const px = padL + (z / Math.max(1, zLen - 1)) * pw;
@@ -434,71 +536,57 @@ export function drawDischargeCanvas(canvas, run, theme = "light") {
       if (z === 0) c.moveTo(px, py); else c.lineTo(px, py);
     }
     c.stroke();
-
-    c.font = "600 10.5px Montserrat, sans-serif";
-    c.fillStyle = acc; c.fillText("— Slice porosity ε(z)", padL + 4, padT - 6);
-    c.fillStyle = "#D90429"; c.fillText("— Diffusive flux J_z / J_0", padL + 148, padT - 6);
-    c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
-    c.fillText("Axial Z slice (outlet → inlet; porous bed)", padL + Math.max(0, pw / 2 - 115), h - 4);
-    return;
   }
 
-  const ec = run.echem;
-  const vTop = ec.vPlotTop, vBot = ec.vPlotBot;
-  c.font = "10.5px IBM Plex Mono, monospace";
-  ec.yTicks.forEach((vt) => {
-    const py = padT + ((vTop - vt) / (vTop - vBot)) * ph;
-    c.strokeStyle = grid; c.lineWidth = 1;
-    c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
-    c.fillStyle = muted;
-    c.fillText(`${vt.toFixed(1)} V`, 14, py + 3.5);
-  });
-  [0, 50, 100].forEach((xt) => {
-    const px = padL + (xt / 100) * pw;
-    c.strokeStyle = grid; c.beginPath(); c.moveTo(px, padT); c.lineTo(px, h - padB); c.stroke();
-    c.fillStyle = muted; c.fillText(`${xt}%`, px - (xt === 100 ? 22 : (xt === 50 ? 10 : 4)), h - padB + 13);
-  });
-  c.strokeStyle = "rgba(128,128,128,0.34)";
-  c.strokeRect(padL, padT, pw, ph);
-
-  c.save();
-  c.translate(11, padT + ph / 2 + 28);
-  c.rotate(-Math.PI / 2);
+  c.font = "600 10px Montserrat, sans-serif";
+  c.fillStyle = acc; c.fillText("— Porosity ε(z)", padL + 2, 15);
+  c.fillStyle = "#D90429"; c.fillText("— Flux J_z / J_0", padL + 118, 15);
   c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
-  c.fillText("Voltage [V]", 0, 0);
-  c.restore();
+  c.fillText("Axial Z slice (outlet → inlet)", padL + Math.max(0, pw / 2 - 78), h - 4);
+}
 
-  const cols = [fg, acc, "#0EA5E9", "#D90429"];
-  ec.curves.forEach((cv, idx) => {
-    c.beginPath(); c.strokeStyle = cols[idx % cols.length]; c.lineWidth = 2.15;
-    for (let i = 0; i < cv.capPts.length; i++) {
-      const px = padL + (cv.capPts[i] / 100) * pw;
-      const py = padT + ((vTop - Math.max(vBot, Math.min(vTop, cv.voltPts[i]))) / (vTop - vBot)) * ph;
-      if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
-    }
-    c.stroke();
-    c.fillStyle = cols[idx % cols.length]; c.font = "600 10.5px Montserrat, sans-serif";
-    c.fillText(`${cv.cRate}C`, padL + 6 + idx * 46, padT - 6);
+function drawTopLegendRow(c, parts, padL, availW, fg) {
+  // Dedicated non-overlapping 2x2 or 1x4 legend above plot frame so labels never truncate or collide
+  c.font = "600 10px Montserrat, sans-serif";
+  const twoRows = availW < 390;
+  parts.forEach((pt, idx) => {
+    const col = twoRows ? (idx % 2) : idx;
+    const row = twoRows ? Math.floor(idx / 2) : 0;
+    const slotW = twoRows ? (availW / 2) : (availW / parts.length);
+    const lx = padL + col * slotW;
+    const ly = 5 + row * 14;
+    c.fillStyle = pt.col;
+    c.fillRect(lx, ly, 9, 9);
+    c.fillStyle = fg;
+    c.fillText(pt.label, lx + 13, ly + 8.5);
   });
-  c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
-  c.fillText("Delivered capacity (%)", padL + pw / 2 - 56, h - 4);
+  return twoRows ? 36 : 24;
 }
 
 export function drawOverpotentialAndConnectivityCanvas(canvas, run, theme = "light") {
-  const { c, w, h } = prepCanvas(canvas, 285);
+  const { c, w, h } = prepCanvas(canvas, 290);
   const fg = theme === "dark" ? "#E5DADA" : "#2F3E46";
   const muted = theme === "dark" ? "rgba(229,218,218,0.72)" : "rgba(47,62,70,0.72)";
   const grid = theme === "dark" ? "rgba(229,218,218,0.14)" : "rgba(47,62,70,0.14)";
   c.clearRect(0, 0, w, h);
 
-  const padL = 52, padR = 16, padT = 28, padB = 34;
-  const pw = w - padL - padR, ph = h - padT - padB;
+  const padL = 54, padR = 16, padB = 34;
+  const pw = w - padL - padR;
 
-  if (!run.isNonElectrode && run.echem && run.echem.curves?.length) {
-    // Stacked overpotential waterfall (mV) across 0.5C, 1C, 2C, 4C
-    const curves = run.echem.curves;
-    const totals = curves.map((cv) => cv.etaIonicMv + cv.etaElectronicMv + cv.etaKineticMv + cv.etaConcentrationMv);
-    const yMax = Math.max(40, Math.ceil(Math.max(...totals) * 1.15 / 20) * 20);
+  // Mode A: VRFB voltage loss / ASR breakdown across 50, 100, 150, 250 mA/cm²
+  if (run.materialClass === "felt" && run.vrfb) {
+    const parts = [
+      { key: "etaIonicMv", label: "Ionic", col: theme === "dark" ? "#6EA8FE" : "#0035F5" },
+      { key: "etaMassTransMv", label: "Mass trans.", col: "#0EA5E9" },
+      { key: "etaKineticMv", label: "Kinetic", col: "#F59E0B" },
+      { key: "etaElectronicMv", label: "Electronic + contact", col: "#D90429" }
+    ];
+    const padT = drawTopLegendRow(c, parts, padL, pw, fg);
+    const ph = h - padT - padB;
+
+    const bars = run.vrfb.bars;
+    const totals = bars.map((b) => b.etaIonicMv + b.etaElectronicMv + b.etaKineticMv + b.etaMassTransMv);
+    const yMax = Math.max(100, Math.ceil((Math.max(...totals) * 1.15) / 50) * 50);
 
     c.font = "10px IBM Plex Mono, monospace";
     [0, 0.5, 1.0].forEach((f) => {
@@ -507,15 +595,61 @@ export function drawOverpotentialAndConnectivityCanvas(canvas, run, theme = "lig
       c.strokeStyle = grid; c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
       c.fillStyle = muted; c.fillText(`${v}`, 14, py + 3.5);
     });
+    c.strokeStyle = "rgba(128,128,128,0.34)";
     c.strokeRect(padL, padT, pw, ph);
 
+    const slotW = pw / bars.length;
+    const barW = Math.min(44, slotW * 0.52);
+    bars.forEach((b, i) => {
+      const bx = padL + i * slotW + (slotW - barW) * 0.5;
+      let accMv = 0;
+      parts.forEach((pt) => {
+        const mv = b[pt.key];
+        const bh = (mv / yMax) * ph;
+        const by = padT + ph - ((accMv + mv) / yMax) * ph;
+        c.fillStyle = pt.col;
+        c.fillRect(bx, by, barW, Math.max(1, bh));
+        accMv += mv;
+      });
+      c.fillStyle = fg; c.font = "600 10px IBM Plex Mono, monospace";
+      c.fillText(`${b.jMaCm2}`, bx + barW * 0.5 - 10, h - padB + 14);
+    });
+
+    c.save();
+    c.translate(11, padT + ph / 2 + 38);
+    c.rotate(-Math.PI / 2);
+    c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
+    c.fillText("Voltage loss [mV]", 0, 0);
+    c.restore();
+    c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
+    c.fillText("Current density [mA/cm²]", padL + Math.max(0, pw / 2 - 66), h - 4);
+    return;
+  }
+
+  // Mode B: Li-ion cathode mid-SOC overpotential waterfall across 0.5C, 1C, 2C, 4C
+  if (run.materialClass === "cathode" && run.echem?.curves?.length) {
     const parts = [
-      { key: "etaIonicMv", label: "Ionic (τ_z)", col: "#0035F5" },
-      { key: "etaConcentrationMv", label: "Salt depl.", col: "#0EA5E9" },
-      { key: "etaKineticMv", label: "Butler–Volmer", col: "#F59E0B" },
-      { key: "etaElectronicMv", label: "Electronic (σ)", col: "#D90429" }
+      { key: "etaIonicMv", label: "Ionic (τ_Z)", col: theme === "dark" ? "#6EA8FE" : "#0035F5" },
+      { key: "etaConcentrationMv", label: "Salt depletion", col: "#0EA5E9" },
+      { key: "etaKineticMv", label: "Kinetic", col: "#F59E0B" },
+      { key: "etaElectronicMv", label: "Electronic", col: "#D90429" }
     ];
-    if (theme === "dark") parts[0].col = "#6EA8FE";
+    const padT = drawTopLegendRow(c, parts, padL, pw, fg);
+    const ph = h - padT - padB;
+
+    const curves = run.echem.curves;
+    const totals = curves.map((cv) => cv.etaIonicMv + cv.etaElectronicMv + cv.etaKineticMv + cv.etaConcentrationMv);
+    const yMax = Math.max(60, Math.ceil((Math.max(...totals) * 1.15) / 50) * 50);
+
+    c.font = "10px IBM Plex Mono, monospace";
+    [0, 0.5, 1.0].forEach((f) => {
+      const v = Math.round(f * yMax);
+      const py = padT + (1 - f) * ph;
+      c.strokeStyle = grid; c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
+      c.fillStyle = muted; c.fillText(`${v}`, 14, py + 3.5);
+    });
+    c.strokeStyle = "rgba(128,128,128,0.34)";
+    c.strokeRect(padL, padT, pw, ph);
 
     const slotW = pw / curves.length;
     const barW = Math.min(44, slotW * 0.52);
@@ -530,32 +664,26 @@ export function drawOverpotentialAndConnectivityCanvas(canvas, run, theme = "lig
         c.fillRect(bx, by, barW, Math.max(1, bh));
         accMv += mv;
       });
-      c.fillStyle = fg; c.font = "600 10.5px IBM Plex Mono, monospace";
-      c.fillText(`${cv.cRate}C`, bx + barW * 0.5 - 10, h - padB + 15);
-    });
-
-    parts.forEach((pt, idx) => {
-      const lx = padL + idx * Math.min(112, pw / 4);
-      c.fillStyle = pt.col;
-      c.fillRect(lx, 6, 9, 9);
-      c.fillStyle = fg; c.font = "600 9.5px Montserrat, sans-serif";
-      c.fillText(pt.label, lx + 12, 14);
+      c.fillStyle = fg; c.font = "600 10px IBM Plex Mono, monospace";
+      c.fillText(`${cv.cRate}C`, bx + barW * 0.5 - 10, h - padB + 14);
     });
 
     c.save();
-    c.translate(11, padT + ph / 2 + 40);
+    c.translate(11, padT + ph / 2 + 42);
     c.rotate(-Math.PI / 2);
     c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
     c.fillText("Overpotential [mV]", 0, 0);
     c.restore();
     c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
-    c.fillText(`Open pores: ${(run.openFrac * 100).toFixed(1)}% · Trapped: ${(run.trappedFrac * 100).toFixed(1)}% · Solid: ${((1 - run.porosity) * 100).toFixed(1)}%`, padL + 8, h - 4);
+    c.fillText("Discharge C-rate (95 µm electrode)", padL + Math.max(0, pw / 2 - 90), h - 4);
     return;
   }
 
-  // Non-electrode 3-axis diffusivity & volume fraction bars
+  // Mode C: Non-electrode 3-axis diffusivity & pore connectivity bars
+  const padT = 22;
+  const ph = h - padT - padB;
   const items = [
-    { lbl: "Open pore", pct: run.openFrac * 100, col: theme === "dark" ? "#6EA8FE" : "#0035F5" },
+    { lbl: "Connected", pct: run.openFrac * 100, col: theme === "dark" ? "#6EA8FE" : "#0035F5" },
     { lbl: "Trapped", pct: run.trappedFrac * 100, col: "#D90429" },
     { lbl: "Solid", pct: (1 - run.porosity) * 100, col: "#64748B" },
     { lbl: "D_eff,Z", pct: run.dEff * 100, col: "#0EA5E9" },
@@ -576,6 +704,21 @@ export function drawOverpotentialAndConnectivityCanvas(canvas, run, theme = "lig
   });
 }
 
+function computeNiceAxisTicks(rawMin, rawMax) {
+  const span = Math.max(0.25, rawMax - rawMin);
+  const rawStep = span / 4.0;
+  const steps = [0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0];
+  let step = steps[steps.length - 1];
+  for (const s of steps) {
+    if (s >= rawStep) { step = s; break; }
+  }
+  const lo = Math.max(0.0, Math.floor((rawMin - 0.08 * span) / step) * step);
+  const hi = Math.ceil((rawMax + 0.10 * span) / step) * step;
+  const ticks = [];
+  for (let v = lo; v <= hi + 1e-6; v += step) ticks.push(Number(v.toFixed(2)));
+  return { lo, hi: Math.max(lo + step, hi), ticks };
+}
+
 export function drawPlanGpCanvas(canvas, history, theme = "light") {
   const { c, w, h } = prepCanvas(canvas, 330);
   const fg = theme === "dark" ? "#E5DADA" : "#2F3E46";
@@ -584,12 +727,12 @@ export function drawPlanGpCanvas(canvas, history, theme = "light") {
   const acc = theme === "dark" ? "#6EA8FE" : "#0035F5";
   c.clearRect(0, 0, w, h);
 
-  const padL = 62, padR = 22, padT = 26, padB = 38;
+  const padL = 66, padR = 22, padT = 26, padB = 38;
   const pw = w - padL - padR, ph = h - padT - padB;
 
   const feltRuns = history.filter((r) => r.clampingKpa !== null && r.clampingKpa !== undefined);
-  const obsX = feltRuns.length >= 2 ? feltRuns.map((r) => r.clampingKpa) : [68, 238, 451];
-  const obsY = feltRuns.length >= 2 ? feltRuns.map((r) => r.rCell) : [2.85, 2.66, 7.73];
+  const obsX = feltRuns.map((r) => r.clampingKpa);
+  const obsY = feltRuns.map((r) => r.rCell);
 
   const gridX = Array.from({ length: 97 }, (_, i) => 20 + (480 * i) / 96);
   const gp = fitMatern52GaussianProcess(obsX, obsY, gridX);
@@ -600,19 +743,18 @@ export function drawPlanGpCanvas(canvas, history, theme = "light") {
     yMax = Math.max(yMax, gp.mu[i] + 1.96 * gp.sd[i]);
   }
   obsY.forEach((y) => { yMin = Math.min(yMin, y); yMax = Math.max(yMax, y); });
-  const padY = Math.max(0.35, (yMax - yMin) * 0.14);
-  const loY = Math.max(0.2, yMin - padY);
-  const hiY = yMax + padY;
+  if (!Number.isFinite(yMin)) { yMin = 1.0; yMax = 2.4; }
+  const { lo: loY, hi: hiY, ticks: yTicks } = computeNiceAxisTicks(yMin, yMax);
 
   const xPx = (x) => padL + ((x - 20) / 480) * pw;
   const yPx = (y) => padT + ((hiY - y) / Math.max(1e-6, hiY - loY)) * ph;
 
   c.font = "10.5px IBM Plex Mono, monospace";
-  [0, 0.333, 0.667, 1.0].forEach((f) => {
-    const yv = loY + (1 - f) * (hiY - loY);
-    const py = padT + f * ph;
-    c.strokeStyle = grid; c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
-    c.fillStyle = muted; c.fillText(yv.toFixed(2), 16, py + 3.5);
+  yTicks.forEach((yv) => {
+    const py = yPx(yv);
+    c.strokeStyle = grid; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(padL, py); c.lineTo(w - padR, py); c.stroke();
+    c.fillStyle = muted; c.fillText(yv.toFixed(1), 22, py + 3.5);
   });
   [50, 150, 250, 350, 450].forEach((xv) => {
     const px = xPx(xv);
@@ -650,9 +792,9 @@ export function drawPlanGpCanvas(canvas, history, theme = "light") {
   c.beginPath(); c.moveTo(sx, padT); c.lineTo(sx, h - padB); c.stroke();
   c.restore();
   c.fillStyle = "#10B981"; c.font = "600 10.5px Montserrat, sans-serif";
-  c.fillText(`EI next: ${Math.round(gp.suggestedX)} kPa`, Math.min(w - padR - 108, Math.max(padL + 4, sx + 5)), padT + 14);
+  c.fillText(`Next EI: ${Math.round(gp.suggestedX)} kPa`, Math.min(w - padR - 116, Math.max(padL + 4, sx + 5)), padT + 15);
 
-  // Observed simulation runs
+  // Observed simulation runs in history
   obsX.forEach((ox, i) => {
     const px = xPx(ox), py = yPx(obsY[i]);
     c.fillStyle = "#D90429";
@@ -661,13 +803,13 @@ export function drawPlanGpCanvas(canvas, history, theme = "light") {
   });
 
   c.save();
-  c.translate(12, padT + ph / 2 + 64);
+  c.translate(13, padT + ph / 2 + 68);
   c.rotate(-Math.PI / 2);
   c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
-  c.fillText("Series cell resistance R_cell [-]", 0, 0);
+  c.fillText("Effective ASR [Ω·cm²]", 0, 0);
   c.restore();
   c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
-  c.fillText("Clamping pressure [kPa] · Matérn-5/2 GP posterior ± 95% CI", padL + Math.max(0, pw / 2 - 148), h - 5);
+  c.fillText("Compression pressure [kPa] · GP mean ± 95% credible band", padL + Math.max(0, pw / 2 - 154), h - 5);
 
   return gp;
 }

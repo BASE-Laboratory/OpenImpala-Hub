@@ -75,21 +75,21 @@ def _info_popover(text: str, *, flip: bool = False) -> html.Details:
 def _generator_options() -> list[dict]:
     gallery = list_porousdiff_gallery()
     pd_label = (
-        "DLS I12 451 kPa Carbon Felt XCT (ring-audited, 3.2 µm)"
+        "DLS I12 451 kPa Carbon Felt XCT (1.30 µm/px)"
         if gallery
         else "PorousDiff AI · Carbon felt"
     )
     return [
         {
-            "label": "Non-woven PAN carbon felt (3D SDF + resin web)",
+            "label": "Carbon felt (VRFB flow electrode, calibrated to DLS I12)",
             "value": "carbon_felt",
         },
         {
-            "label": "Calendered 3-phase battery cathode (NMC + CBD)",
+            "label": "Li-ion cathode (calendered NMC / LFP + binder)",
             "value": "multiphase_electrode",
         },
         {
-            "label": "Bicontinuous spinodal / ceramic cermet",
+            "label": "Bicontinuous porous medium / ceramic cermet",
             "value": "gaussian_blobs",
         },
         {
@@ -182,16 +182,16 @@ def build_hub_layout(registry: RunRegistry) -> html.Div:
             dcc.Download(id="download-bpx"),
             dcc.Download(id="download-campaign"),
             dcc.Download(id="download-volume"),
-            # ── Top Navigation Bar (Sibling of jameslehoux.com) ──
+            # ── Top Navigation Bar (BASE Laboratory · beamline.science) ──
             html.Header(
                 className="hub-topbar",
                 children=[
                     html.A(
-                        href="https://jameslehoux.com/",
+                        href="https://beamline.science/",
                         target="_blank",
                         rel="noopener noreferrer",
                         className="hub-brand",
-                        title="Visit BASE Laboratory (jameslehoux.com)",
+                        title="Visit BASE Laboratory (beamline.science)",
                         children=[
                             html.Img(
                                 src="/assets/baselab_logo.png",

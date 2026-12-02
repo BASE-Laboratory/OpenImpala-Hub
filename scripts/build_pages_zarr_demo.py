@@ -7,12 +7,8 @@ Enforces an automated tomographic ring-artifact quality gate (`radial_ring_r2 < 
 Curated real XCT stores in `docs_site/data/` (total < 12 MB across git, Docker, and GitHub Pages):
 1. `openimpala_ceramic_100.ome.zarr`: Canonical `OpenImpala` `100 x 100 x 100` (`1.0 um/px`)
    two-phase porous ceramic micro-CT (`SampleData_2Phase_stack_3d_1bit.tif`).
-2. `dls_i12_451kpa.ome.zarr` (+ `dls_i12_felt_451kpa.ome.zarr` `2x` binned phase store):
-   Off-axis ring-free Diamond Light Source `I12` Virgin PAN Carbon Felt at `451 kPa`
-   (`128 x 192 x 192` at `1.6 um/px`, polar de-ringed via `basecoat`, `ring_r2 = 0.037`).
-   (Note: upstream `0.008` and `0.028 mV/V` `.npz` centre crops were quarantined because
-   `0.028 mV/V` landed dead on the rotation-axis bullseye `ring_r2 = 0.450` and `0.008 mV/V`
-   caught a single fibre; use `scripts/extract_offaxis_i12_crops.py` on full stacks to add off-axis loads.)
+2. `dls_i12_451kpa.ome.zarr`: Off-axis Diamond Light Source `I12` Module 3 Virgin PAN Carbon Felt
+   at `451 kPa` (`128 x 192 x 192` at `1.30 um/px`, polar de-ringed via `basecoat`, `ring_r2 = 0.034`).
 3. `dls_i13_zn13x_capillary.ome.zarr`: Diamond Light Source `I13-2` Zeolite 13X capillary +
    `500 um` ruby fiducial (`48 x 400 x 400` at `3.25 um/px`, Green et al., Scientific Data 12, 329 (2025)).
 4. `nlm25_dendritic_xct.ome.zarr`: Segmented dendritic / porous electrode micro-CT
@@ -22,7 +18,6 @@ Curated real XCT stores in `docs_site/data/` (total < 12 MB across git, Docker, 
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 from pathlib import Path
 import shutil
@@ -38,11 +33,13 @@ from basecoat import (
     write_ome_zarr,
 )
 import numpy as np
-from scipy.ndimage import binary_closing, gaussian_filter
+from scipy.ndimage import convolve, gaussian_filter
+from skimage.filters import threshold_otsu
 import openimpala as oi
 import tifffile as tiff
 
 MAX_ALLOWED_RING_R2 = 0.08
+DLS_I12_VOXEL_UM = 1.30
 
 
 def radial_ring_r2(vol_zyx: np.ndarray, center_yx: tuple[float, float] | None = None) -> tuple[float, tuple[float, float]]:
@@ -140,21 +137,33 @@ def _stretch_to_u8(arr: np.ndarray, p_lo: float = 0.8, p_hi: float = 99.5) -> np
     return np.clip((f - lo) / max(hi - lo, 1.0) * 254.0 + 1.0, 1, 255).astype(np.uint8)
 
 
-def _segment_carbon_fibres(crop_f32: np.ndarray) -> np.ndarray:
-    """Segment bright PAN carbon fibres (`1`) vs electrolyte pore space (`0`) via local background-detrended IsoData."""
-    arr = crop_f32.astype(np.float32)
-    bg = gaussian_filter(arr, sigma=(0.0, 18.0, 18.0))
-    delta = arr - bg
-    pos = delta[delta > np.percentile(delta, 50.0)]
-    thr = float(np.median(pos))
-    for _ in range(6):
-        thr = 0.5 * float(pos[pos <= thr].mean() + pos[pos > thr].mean())
-    solid = binary_closing(delta > thr, iterations=1)
-    return solid.astype(np.uint8)
+def _stage_i12_phase_for_python_gallery(crop_u8: np.ndarray, pd_dir: Path, r2_val: float) -> None:
+    """Stage unbinned `1.30 um/px` segmented centre `64^3` ROI in `data/porousdiff/` for Python Dash gallery."""
+    w = np.ones((3, 3, 3), dtype=np.float32)
+    w[1, 1, 1] = 4.0
+    w /= w.sum()
+    roi = crop_u8[32:96, 64:128, 64:128]
+    filt = np.rint(convolve(roi.astype(np.float32), w, mode="nearest")).astype(np.uint8)
+    th = threshold_otsu(filt)
+    phase_u8 = (filt > th).astype(np.uint8)
+    _write_zlib_ome_zarr(
+        phase_u8,
+        pd_dir / "dls_i12_451kpa_phase.ome.zarr",
+        voxel_um=DLS_I12_VOXEL_UM,
+        chunks=(32, 64, 64),
+        label_names={0: "pore", 1: "carbon_fiber"},
+        provenance={
+            "data_origin": "benchmark_xct",
+            "beamline": "DLS_I12",
+            "clamping_kpa": 451.0,
+            "porosity": round(float((phase_u8 == 0).mean()), 4),
+            "ring_r2": round(r2_val, 4),
+        },
+    )
 
 
 def _clean_and_stage_i12_451kpa(npz_path: Path, data_dir: Path, pd_dir: Path) -> dict:
-    """Apply `basecoat` cupping + conservative polar ring removal to `451 kPa` PAN felt and verify `ring_r2 < 0.08`."""
+    """Apply `basecoat` cupping + conservative polar ring removal to `451 kPa` PAN felt (`1.30 um/px`)."""
     npz = np.load(npz_path)
     crop_u16 = np.asarray(npz["crop_3d"], dtype=np.float32)
     cy, cx = detect_ring_center_yx(crop_u16)[:2]
@@ -171,7 +180,7 @@ def _clean_and_stage_i12_451kpa(npz_path: Path, data_dir: Path, pd_dir: Path) ->
     _write_zlib_ome_zarr(
         crop_u8,
         data_dir / "dls_i12_451kpa.ome.zarr",
-        voxel_um=1.6,
+        voxel_um=DLS_I12_VOXEL_UM,
         chunks=(16, 192, 192),
         provenance={
             "data_origin": "benchmark_xct",
@@ -182,41 +191,21 @@ def _clean_and_stage_i12_451kpa(npz_path: Path, data_dir: Path, pd_dir: Path) ->
             "dering_filter": "basecoat.remove_rings_polar_conservative",
         },
     )
-
-    seg_full = _segment_carbon_fibres(cleaned)
-    seg_64 = seg_full.reshape(64, 2, 96, 2, 96, 2).max(axis=(1, 3, 5)).astype(np.uint8)
-    porosity_64 = round(float((seg_64 == 0).mean()), 4)
-    for target_root in (pd_dir, data_dir):
-        _write_zlib_ome_zarr(
-            seg_64,
-            target_root / "dls_i12_felt_451kpa.ome.zarr",
-            voxel_um=3.2,
-            chunks=(32, 96, 96),
-            label_names={0: "pore", 1: "carbon_fiber"},
-            provenance={
-                "data_origin": "benchmark_xct",
-                "beamline": "DLS_I12",
-                "clamping_kpa": 451.0,
-                "porosity": porosity_64,
-                "ring_r2": round(r2_after, 4),
-            },
-        )
+    _stage_i12_phase_for_python_gallery(crop_u8, pd_dir, r2_after)
     return {
         "store": "dls_i12_451kpa.ome.zarr",
-        "segmented_store": "dls_i12_felt_451kpa.ome.zarr",
-        "label": "DLS I12 Virgin PAN Carbon Felt · 451 kPa (0.053 mV/V, 1.6 um, polar de-ringed)",
+        "label": "DLS I12 Virgin PAN Carbon Felt · 451 kPa (1.30 um/px)",
         "clamping_kpa": 451.0,
         "ring_r2": round(r2_after, 4),
         "shape_zyx": [128, 192, 192],
         "chunks_zyx": [16, 192, 192],
-        "voxel_um": 1.6,
+        "voxel_um": DLS_I12_VOXEL_UM,
     }
 
 
 def _stage_openimpala_ceramic_100(data_dir: Path) -> dict:
     """Stage canonical OpenImpala 100^3 two-phase ceramic micro-CT (`SampleData_2Phase_stack_3d_1bit.tif`)."""
     raw = tiff.imread(oi.datasets.fetch_path("SampleData_2Phase_stack_3d_1bit.tif"))
-    # In SampleData_2Phase_stack_3d_1bit.tif: >0 is pore (65.4%), 0 is solid; encode pore=14, solid=236
     cer_u8 = np.where(raw > 0, np.uint8(14), np.uint8(236))
     _write_zlib_ome_zarr(
         cer_u8,
@@ -225,9 +214,9 @@ def _stage_openimpala_ceramic_100(data_dir: Path) -> dict:
         chunks=(25, 100, 100),
         provenance={
             "data_origin": "benchmark_xct",
-            "dataset": "openimpala.datasets.two_phase_cubic",
+            "dataset": "openimpala.datasets.two_phase_stack",
             "source_file": "SampleData_2Phase_stack_3d_1bit.tif",
-            "porosity": round(float((raw == 1).mean()), 4),
+            "porosity": round(float((raw > 0).mean()), 4),
         },
     )
     (data_dir / "openimpala_ceramic_100.csv").write_text(
@@ -244,20 +233,21 @@ def _stage_openimpala_ceramic_100(data_dir: Path) -> dict:
 
 
 def curate_existing_and_new_stores(repo_root: Path, npz_451: Path | None = None) -> None:
-    """Remove quarantined bullseye/1-fibre crops, stage OpenImpala 100^3 XCT, and verify all stores."""
+    """Remove quarantined or 2x-binned duplicate stores, calibrate DLS I12 to 1.30 um/px, and verify."""
     data_dir = repo_root / "docs_site" / "data"
     pd_dir = repo_root / "data" / "porousdiff"
     data_dir.mkdir(parents=True, exist_ok=True)
     pd_dir.mkdir(parents=True, exist_ok=True)
 
-    # Quarantine corrupted rotation-centre 238 kPa bullseye & sparse 1-fibre 68 kPa extracts
-    quarantined = [
+    # Remove quarantined extracts and the deprecated 2x-binned 3.20 um/px duplicate store
+    obsolete = [
         "dls_i12_068kpa.ome.zarr",
         "dls_i12_238kpa.ome.zarr",
         "dls_i12_felt_068kpa.ome.zarr",
         "dls_i12_felt_238kpa.ome.zarr",
+        "dls_i12_felt_451kpa.ome.zarr",
     ]
-    for qname in quarantined:
+    for qname in obsolete:
         for d in (data_dir, pd_dir):
             qp = d / qname
             if qp.exists():
@@ -269,27 +259,42 @@ def curate_existing_and_new_stores(repo_root: Path, npz_451: Path | None = None)
         i12_meta = _clean_and_stage_i12_451kpa(npz_451, data_dir, pd_dir)
     else:
         existing_451 = read_ome_zarr(data_dir / "dls_i12_451kpa.ome.zarr")
-        r2_451, _ = radial_ring_r2(np.asarray(existing_451.data))
+        crop_u8 = np.asarray(existing_451.data, dtype=np.uint8)
+        r2_451, _ = radial_ring_r2(crop_u8)
         assert r2_451 < MAX_ALLOWED_RING_R2, f"dls_i12_451kpa failed ring gate: {r2_451:.4f}"
+        # Rewrite OME-Zarr metadata at verified 1.30 um/px DLS I12 Module 3 calibration
+        _write_zlib_ome_zarr(
+            crop_u8,
+            data_dir / "dls_i12_451kpa.ome.zarr",
+            voxel_um=DLS_I12_VOXEL_UM,
+            chunks=(16, 192, 192),
+            provenance={
+                "data_origin": "benchmark_xct",
+                "beamline": "DLS_I12",
+                "sample": "virgin_pan_carbon_felt",
+                "clamping_kpa": 451.0,
+                "ring_r2": round(r2_451, 4),
+                "dering_filter": "basecoat.remove_rings_polar_conservative",
+            },
+        )
+        _stage_i12_phase_for_python_gallery(crop_u8, pd_dir, r2_451)
         i12_meta = {
             "store": "dls_i12_451kpa.ome.zarr",
-            "segmented_store": "dls_i12_felt_451kpa.ome.zarr",
-            "label": "DLS I12 Virgin PAN Carbon Felt · 451 kPa (0.053 mV/V, 1.6 um)",
+            "label": "DLS I12 Virgin PAN Carbon Felt · 451 kPa (1.30 um/px)",
             "clamping_kpa": 451.0,
             "ring_r2": round(r2_451, 4),
-            "shape_zyx": list(existing_451.shape),
+            "shape_zyx": list(crop_u8.shape),
             "chunks_zyx": [16, 192, 192],
-            "voxel_um": 1.6,
+            "voxel_um": DLS_I12_VOXEL_UM,
         }
 
-    # Audit every remaining store in docs_site/data/ via basecoat + radial ring gate
     zn_vol = read_ome_zarr(data_dir / "dls_i13_zn13x_capillary.ome.zarr")
     nlm_vol = read_ome_zarr(data_dir / "nlm25_dendritic_xct.ome.zarr")
     r2_zn, _ = radial_ring_r2(np.asarray(zn_vol.data))
     assert r2_zn < MAX_ALLOWED_RING_R2, f"dls_i13_zn13x failed ring gate: {r2_zn:.4f}"
 
     manifest = {
-        "version": "0.5.0",
+        "version": "0.6.0",
         "ring_gate_max_r2": MAX_ALLOWED_RING_R2,
         "curated_xct_stores": [
             cer_meta,
@@ -315,20 +320,15 @@ def curate_existing_and_new_stores(repo_root: Path, npz_451: Path | None = None)
 
     pd_readme = (
         "# Curated & Learned Microstructure Store (`data/porousdiff/`)\n\n"
-        "Contains ring-audited calibrated OME-Zarr v0.4 volumes for `porousdiff_gallery`:\n"
-        "- `dls_i12_felt_451kpa.ome.zarr`: Off-axis Diamond Light Source I12 virgin PAN carbon felt\n"
-        "  at `451 kPa` (`64 x 96 x 96` at `3.2 um/px`, polar de-ringed via `basecoat`, `ring_r2 = 0.037`).\n\n"
-        "Note: Upstream `0.008 mV/V` (`68 kPa`) and `0.028 mV/V` (`238 kPa`) centre extracts were\n"
-        "removed in `v0.5.0` after forensic audit showed `0.028 mV/V` was cropped dead on the\n"
-        "synchrotron rotation-axis bullseye (`ring_r2 = 0.450`). Drop off-axis `.ome.zarr` extracts\n"
-        "from `scripts/extract_offaxis_i12_crops.py` or trained `PorousDiff` conditional UNet\n"
-        "generations here to expand the gallery.\n"
+        "Contains calibrated OME-Zarr v0.4 volumes for `porousdiff_gallery`:\n"
+        "- `dls_i12_451kpa_phase.ome.zarr`: Off-axis Diamond Light Source I12 virgin PAN carbon felt\n"
+        "  at `451 kPa` (`64 x 64 x 64` at `1.30 um/px`, polar de-ringed via `basecoat`, `ring_r2 = 0.034`).\n"
     )
     (pd_dir / "README.md").write_text(pd_readme, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Curate and ring-audit OME-Zarr v0.4 stores for OpenImpala Hub.")
+    parser = argparse.ArgumentParser(description="Curate and verify OME-Zarr v0.4 stores for OpenImpala Hub.")
     parser.add_argument("--npz-451", type=Path, default=None, help="Optional path to sample_crbon_virgin_1_0p053mVV.npz")
     args = parser.parse_args()
 
