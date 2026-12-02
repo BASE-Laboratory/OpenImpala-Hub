@@ -169,14 +169,17 @@ def test_browser_v04_baselab_signature_porousdiff_xray_and_downloads(tmp_path: P
 
 
 def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> None:
-    """Serve modular `docs_site/` (`v0.6.0`) over HTTP and verify VRFB/Li-ion locking, Compare, Validation, XCT, and links."""
+    """Serve modular `docs_site/` (`v0.6.3`) over HTTP and verify VRFB/Li-ion locking, Compare, Validation, Real XCT segmentation, and links."""
     playwright = pytest.importorskip("playwright.sync_api")
     import numpy as np
 
     docs_dir = Path(__file__).resolve().parents[1] / "docs_site"
     assert (docs_dir / "data" / "openimpala_ceramic_100.ome.zarr" / "0" / ".zarray").is_file()
     assert (docs_dir / "data" / "dls_i12_451kpa.ome.zarr" / "0" / ".zarray").is_file()
+    assert (docs_dir / "data" / "nmc_cathode_nanoct.ome.zarr" / "0" / ".zarray").is_file()
+    assert (docs_dir / "data" / "gdl_carbon_paper.ome.zarr" / "0" / ".zarray").is_file()
     assert (docs_dir / "data" / "dls_i13_zn13x_capillary.ome.zarr" / "0" / ".zarray").is_file()
+    assert not (docs_dir / "data" / "nlm25_dendritic_xct.ome.zarr").exists()
     assert not (docs_dir / "data" / "dls_i12_238kpa.ome.zarr").exists()
     assert not (docs_dir / "data" / "dls_i12_felt_451kpa.ome.zarr").exists()
 
@@ -206,7 +209,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.6.2 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
+            assert "Hub 0.6.3 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
 
             # Verify VRFB default boot has zero Li-ion C-rate / GPa / BPX labels (including in SMS mechanics card!)
             page.wait_for_function(
@@ -306,11 +309,11 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
 
             page.locator("button[data-preset='i12_xct']").click()
             page.wait_for_function(
-                "() => document.querySelector('#sample-subtitle')?.innerText.includes('1.30 µm/px')",
+                "() => document.querySelector('#sample-subtitle')?.innerText.includes('2.60 µm/px')",
                 timeout=20000,
             )
             eps_i12, tau_i12 = _read_eps_and_tau()
-            assert 59.0 <= eps_i12 <= 65.0 and 1.45 <= tau_i12 <= 1.72
+            assert 60.0 <= eps_i12 <= 67.0 and 1.45 <= tau_i12 <= 1.68
 
             # Verify 3D View (solid, volumetric flux + cutoff/ghost sliders, 3D stress), mouse orbit, AND 3440x1440 ultrawide layout
             page.locator("#top-nav [data-tab='view3d']").click()
@@ -371,8 +374,23 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             assert "with oi.Session():" in py_code and "read_tiff_stack" not in py_code
             page.locator("#btn-close-modal").click()
 
-            # Verify .npy float32 upload
+            # Verify Real XCT live segmentation preview & 3-phase NMC Cathode Nano-CT solve
             page.locator("#top-nav [data-tab='explore']").click()
+            page.locator("#source-bar [data-src='xray']").click()
+            page.locator("#xray-ds").select_option("nmc_cathode_nanoct")
+            page.wait_for_function(
+                "() => document.querySelector('#val-xray-seg-thr')?.innerText.includes('[') && document.querySelector('#slice-cap-left')?.innerText.includes('NMC Cathode')",
+                timeout=15000,
+            )
+            page.locator("#btn-sim-roi").click()
+            page.wait_for_function(
+                "() => !document.querySelector('#btn-sim-roi').disabled && document.querySelector('#results-table')?.innerText.includes('binder;')",
+                timeout=25000,
+            )
+            eps_nmc, tau_nmc = _read_eps_and_tau()
+            assert 22.0 <= eps_nmc <= 42.0 and 1.4 <= tau_nmc <= 4.8
+
+            # Verify .npy float32 upload
             page.locator("#source-bar [data-src='upload']").click()
             f32_arr = np.zeros((20, 24, 28), dtype=np.float32)
             f32_arr[8:12, 5:19, 5:23] = 1.5

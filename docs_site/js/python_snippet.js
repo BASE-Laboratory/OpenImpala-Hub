@@ -17,17 +17,18 @@ export function buildPythonReproduceScript(run) {
     const b = run.roiBounds || { z0: 0, z1: nz, y0: 0, y1: ny, x0: 0, x1: nx };
     if (run.xctKey === "oi_ceramic_100") {
       loadBlock = [
-        `# 1. Fetch canonical OpenImpala 100^3 ceramic micro-CT and slice active ${nx}x${ny}x${nz} ROI`,
+        `# 1. Fetch canonical OpenImpala 100^3 two-phase volume and slice active ${nx}x${ny}x${nz} ROI`,
         `#    (Remove [${b.z0}:${b.z1}, ${b.y0}:${b.y1}, ${b.x0}:${b.x1}] to solve the full 100^3 volume)`,
         `full_arr = oi.datasets.fetch_example("two_phase_stack")`,
-        `phase_arr = np.where(full_arr[${b.z0}:${b.z1}, ${b.y0}:${b.y1}, ${b.x0}:${b.x1}] > 0, 0, 1).astype(np.int32)`,
+        `phase_arr = np.where(full_arr[${b.z0}:${b.z1}, ${b.y0}:${b.y1}, ${b.x0}:${b.x1}] > 0, 1, 0).astype(np.int32)`,
         `vol = bc.Volume.from_array(phase_arr, voxel_size_um=${voxUm}, label_names={0: "pore", 1: "solid"})`
       ].join("\n");
     } else {
       const storeMap = {
         dls_i12_451: "docs_site/data/dls_i12_451kpa.ome.zarr",
-        dls_i13_zn13x: "docs_site/data/dls_i13_zn13x_capillary.ome.zarr",
-        nlm25_dendritic: "docs_site/data/nlm25_dendritic_xct.ome.zarr"
+        nmc_cathode_nanoct: "docs_site/data/nmc_cathode_nanoct.ome.zarr",
+        gdl_carbon_paper: "docs_site/data/gdl_carbon_paper.ome.zarr",
+        dls_i13_zn13x: "docs_site/data/dls_i13_zn13x_capillary.ome.zarr"
       };
       const storeRel = storeMap[run.xctKey] || "docs_site/data/dls_i12_451kpa.ome.zarr";
       loadBlock = [
@@ -215,7 +216,7 @@ export function buildBpxJson(run) {
   return JSON.stringify({
     Header: {
       BPX: 1.0,
-      Title: `OpenImpala Hub 0.6.2 · OpenImpala 5.2.0 — ${run.label}`,
+      Title: `OpenImpala Hub 0.6.3 · OpenImpala 5.2.0 — ${run.label}`,
       Model: "DFN",
       Provenance: run.provenance
     },
@@ -243,7 +244,7 @@ export function buildBpxJson(run) {
 
 export function buildTransportMetricsJson(run) {
   const payload = {
-    schema: "openimpala_hub.transport_summary.v0.6.2",
+    schema: "openimpala_hub.transport_summary.v0.6.3",
     openimpala_version: "5.2.0",
     label: run.label,
     material_class: run.materialClass,

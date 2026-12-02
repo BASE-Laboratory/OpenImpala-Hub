@@ -1,8 +1,8 @@
 /**
- * Main controller for The OpenImpala Hub (`Hub 0.6.2 · OpenImpala 5.2.0`).
+ * Main controller for The OpenImpala Hub (`Hub 0.6.3 · OpenImpala 5.2.0`).
  * Coordinates the off-thread Web Worker 3D transport + `SMS` mechanics solvers,
- * synchrotron OME-Zarr streaming, material-locked VRFB vs Li-ion electrochemistry,
- * volumetric 3D Beer–Lambert flux ray-marching, and verified Python / JSON exports.
+ * synchrotron/nano-CT OME-Zarr streaming & live contour segmentation, material-locked
+ * VRFB vs Li-ion electrochemistry, volumetric 3D flux ray-marching, and Python / JSON exports.
  */
 
 import { executePipelineSync, executeSmsOnlySync } from "./worker_engine.js";
@@ -11,6 +11,8 @@ import {
   XCT_DATASETS,
   fetchXctSlice,
   extractXctRoiPhaseVolume,
+  segmentSlicePreview2D,
+  resolveXctRoiWindow,
   encodeNpyUint8,
   parseNpyArrayBuffer
 } from "./zarr_io.js";
@@ -38,6 +40,10 @@ const state = {
   layerMode: "flux",        // "flux" | "phi" | "stress" | "phase"
   smoothPores: true,
   showZoomRoi: true,
+  xraySegMode: "auto",      // "auto" | "phase_contrast" | "multi_otsu_3phase" | "global_otsu" | "manual"
+  xrayManualThr: 128,
+  xrayInvert: false,
+  xrayShowOverlay: true,
   cmpMode: "sim",           // "sim" | "raw"
   mode3d: "solid",          // "solid" | "flux" | "stress" | "pores"
   az3d: 38,
@@ -353,6 +359,21 @@ async function runActiveGenerator(btn = null) {
   });
 }
 
+function syncXrayRoiSliderVisibility() {
+  const roiMode = document.getElementById("inp-roi-side")?.value || "full2x";
+  const wrapRoi = document.getElementById("wrap-roi-sliders");
+  if (wrapRoi) {
+    const dsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
+    const ds = XCT_DATASETS[dsKey] || XCT_DATASETS.dls_i12_451;
+    const isFullEntireXY = roiMode === "full2x" && ds.shape[1] <= 192 && ds.shape[2] <= 192;
+    wrapRoi.classList.toggle("hidden", isFullEntireXY);
+  }
+  const wrapMan = document.getElementById("wrap-xray-manual");
+  if (wrapMan) {
+    wrapMan.classList.toggle("hidden", state.xraySegMode !== "manual");
+  }
+}
+
 async function syncXrayControlsToDataset() {
   const dsKey = document.getElementById("xray-ds").value;
   const ds = XCT_DATASETS[dsKey] || XCT_DATASETS.dls_i12_451;
@@ -362,6 +383,16 @@ async function syncXrayControlsToDataset() {
   zSl.max = String(nz - 1);
   zSl.value = String(Math.floor(nz / 2));
   document.getElementById("val-xray-z").textContent = `${zSl.value} / ${nz - 1}`;
+
+  const roiSel = document.getElementById("inp-roi-side");
+  if (roiSel && ds.defaultRoiMode) {
+    roiSel.value = ds.defaultRoiMode;
+  }
+  const segSel = document.getElementById("xray-seg-mode");
+  if (segSel) {
+    segSel.value = "auto";
+    state.xraySegMode = "auto";
+  }
 
   const cxSl = document.getElementById("inp-roi-cx");
   const cySl = document.getElementById("inp-roi-cy");
@@ -373,6 +404,7 @@ async function syncXrayControlsToDataset() {
   document.getElementById("val-roi-cx").textContent = `x = ${cxSl.value} px`;
   document.getElementById("val-roi-cy").textContent = `y = ${cySl.value} px`;
   document.getElementById("xray-beamline-note").textContent = ds.beamline;
+  syncXrayRoiSliderVisibility();
 }
 
 async function simulateSelectedXctRegion(btn = null) {
@@ -380,25 +412,31 @@ async function simulateSelectedXctRegion(btn = null) {
   const cx = parseInt(document.getElementById("inp-roi-cx").value, 10);
   const cy = parseInt(document.getElementById("inp-roi-cy").value, 10);
   const cz = parseInt(document.getElementById("inp-xray-z").value, 10);
-  const side = parseInt(document.getElementById("inp-roi-side").value, 10) || 64;
+  const roiMode = document.getElementById("inp-roi-side").value || "full2x";
   const needInlineSms = state.includeSms && (state.layerMode === "stress" || (state.tab === "view3d" && state.mode3d === "stress"));
 
-  await withBusyButton(btn, "Solving XCT ROI...", async (onProg) => {
-    const ext = await extractXctRoiPhaseVolume(dsKey, { cx, cy, cz, sideXY: side, sideZ: side });
+  await withBusyButton(btn, "Segmenting & solving 3D...", async (onProg) => {
+    const ext = await extractXctRoiPhaseVolume(dsKey, {
+      cx, cy, cz,
+      roiMode,
+      segMode: state.xraySegMode,
+      manualThresh: state.xrayManualThr,
+      invertPhase: state.xrayInvert
+    });
     const run = await runSolverJob({
-      id: `xct_${dsKey}_${ext.bounds.x0}_${ext.bounds.y0}_${ext.bounds.z0}_${side}`,
-      label: `${ext.ds.shortLabel} · ROI (${ext.nx}×${ext.ny}×${ext.nz})`,
+      id: `xct_${dsKey}_${ext.bounds.x0}_${ext.bounds.y0}_${ext.bounds.z0}_${roiMode}_${ext.segModeUsed}_${ext.thresholdUsed}`,
+      label: `${ext.ds.shortLabel} · ${ext.poolStride > 1 ? `Full (${ext.nx}×${ext.ny}×${ext.nz})` : `ROI (${ext.nx}×${ext.ny}×${ext.nz})`}`,
       provenance: "benchmark_xct",
       materialClass: ext.ds.materialClass,
       xctKey: dsKey,
       roiBounds: ext.bounds,
-      genKind: dsKey === "dls_i12_451" ? "felt" : "xct",
+      genKind: ext.ds.materialClass === "felt" ? "felt" : (ext.ds.materialClass === "cathode" ? "cathode" : "xct"),
       phase: ext.phase,
       nz: ext.nz,
       ny: ext.ny,
       nx: ext.nx,
-      voxUm: ext.ds.voxUm,
-      clampingKpa: dsKey === "dls_i12_451" ? 451 : null,
+      voxUm: ext.voxUm,
+      clampingKpa: ext.ds.clampingKpa ?? null,
       cbdDiffusivity: 0.0,
       chemistryKey: ext.ds.defaultChem,
       isNonElectrode: ext.ds.isNonElectrode,
@@ -430,17 +468,35 @@ async function renderPrimaryViewport() {
     const cmap = document.getElementById("xray-cmap").value;
     const roiCx = parseInt(document.getElementById("inp-roi-cx").value, 10);
     const roiCy = parseInt(document.getElementById("inp-roi-cy").value, 10);
-    const roiSide = parseInt(document.getElementById("inp-roi-side").value, 10) || 64;
+    const roiMode = document.getElementById("inp-roi-side").value || "full2x";
 
     const { slice, ny, nx, ds, telemetry } = await fetchXctSlice(dsKey, zIdx);
     state.lastXraySlice = slice;
+    const roiWin = resolveXctRoiWindow(ds, { cx: roiCx, cy: roiCy, cz: zIdx, roiMode });
+    const segPreview = segmentSlicePreview2D(slice, ny, nx, ds, {
+      segMode: state.xraySegMode,
+      manualThresh: state.xrayManualThr,
+      invertPhase: state.xrayInvert
+    });
+    const thrReadout = document.getElementById("val-xray-seg-thr");
+    if (thrReadout && segPreview.thresholds.length) {
+      thrReadout.textContent = segPreview.thresholds.length === 2
+        ? `T = [${segPreview.thresholds[0]}, ${segPreview.thresholds[1]}]`
+        : `T = ${segPreview.thresholds[0]}`;
+    }
+
     state.lastSliceHit = renderRawXctSlice2D(canvas, slice, nx, ny, ds.voxUm, {
-      cmap, roiCx, roiCy, roiSide
+      cmap,
+      roiCx,
+      roiCy,
+      roiWin,
+      segPreview,
+      showSegOverlay: state.xrayShowOverlay
     });
     document.getElementById("slice-cap-left").textContent = `${ds.shortLabel} · XY slice z = ${zIdx}`;
     document.getElementById("slice-cap-right").textContent = `${(nx * ds.voxUm).toFixed(0)} × ${(ny * ds.voxUm).toFixed(0)} µm (${ds.voxUm.toFixed(2)} µm/px)`;
-    document.getElementById("tech-readout").textContent = telemetry;
-    drawXrayHistogram(document.getElementById("right-xray-canvas"), slice);
+    document.getElementById("tech-readout").textContent = `${telemetry} · ${segPreview.segLabel}`;
+    drawXrayHistogram(document.getElementById("right-xray-canvas"), slice, segPreview);
     return;
   }
 
@@ -468,7 +524,7 @@ async function renderPrimaryViewport() {
   document.getElementById("tech-readout").textContent = state.lastTelemetry;
 }
 
-function drawXrayHistogram(canvas, sliceU8) {
+function drawXrayHistogram(canvas, sliceU8, segPreview = null) {
   if (!canvas || !sliceU8) return;
   const { c, w, h } = prepCanvas(canvas, 185);
   const fg = state.theme === "dark" ? "#E5DADA" : "#2F3E46";
@@ -476,25 +532,46 @@ function drawXrayHistogram(canvas, sliceU8) {
   const grid = state.theme === "dark" ? "rgba(229,218,218,0.14)" : "rgba(47,62,70,0.14)";
   const acc = state.theme === "dark" ? "#6EA8FE" : "#0035F5";
   c.clearRect(0, 0, w, h);
-  const padL = 40, padR = 14, padT = 16, padB = 28;
+  const padL = 40, padR = 14, padT = 18, padB = 28;
   const pw = w - padL - padR, ph = h - padT - padB;
-  const bins = new Float64Array(32);
-  for (let i = 0; i < sliceU8.length; i++) bins[Math.min(31, sliceU8[i] >> 3)]++;
+  const bins = new Float64Array(48);
+  for (let i = 0; i < sliceU8.length; i++) bins[Math.min(47, Math.floor((sliceU8[i] / 256) * 48))]++;
   let bMax = 1;
-  for (let i = 0; i < 32; i++) if (bins[i] > bMax) bMax = bins[i];
+  for (let i = 0; i < 48; i++) if (bins[i] > bMax) bMax = bins[i];
   c.strokeStyle = grid; c.strokeRect(padL, padT, pw, ph);
-  const bw = pw / 32;
-  for (let i = 0; i < 32; i++) {
-    const bh = (bins[i] / bMax) * (ph - 6);
+  const bw = pw / 48;
+  for (let i = 0; i < 48; i++) {
+    const bh = (bins[i] / bMax) * (ph - 8);
     c.fillStyle = acc;
-    c.fillRect(padL + i * bw + 0.5, padT + ph - bh, Math.max(1, bw - 1.2), bh);
+    c.fillRect(padL + i * bw + 0.4, padT + ph - bh, Math.max(1, bw - 1.0), bh);
+  }
+  if (segPreview?.thresholds?.length) {
+    c.save();
+    segPreview.thresholds.forEach((thr, idx) => {
+      const tx = padL + (thr / 255) * pw;
+      c.strokeStyle = idx === 0 ? "#EF4444" : "#F59E0B";
+      c.lineWidth = 1.8;
+      c.setLineDash([4, 3]);
+      c.beginPath();
+      c.moveTo(tx, padT);
+      c.lineTo(tx, padT + ph);
+      c.stroke();
+      c.setLineDash([]);
+      c.font = "600 9.5px IBM Plex Mono, monospace";
+      c.fillStyle = idx === 0 ? "#EF4444" : "#D97706";
+      c.fillText(`T${segPreview.thresholds.length > 1 ? idx + 1 : ""}=${thr}`, Math.min(w - padR - 36, Math.max(padL + 2, tx + 3)), padT + 11 + idx * 11);
+    });
+    c.restore();
   }
   c.fillStyle = muted; c.font = "10px IBM Plex Mono, monospace";
   c.fillText("0", padL, h - padB + 13);
   c.fillText("128", padL + pw / 2 - 10, h - padB + 13);
   c.fillText("255", padL + pw - 20, h - padB + 13);
   c.fillStyle = fg; c.font = "10.5px Montserrat, sans-serif";
-  c.fillText("Greyscale intensity distribution (0 – 255)", padL + Math.max(0, pw / 2 - 96), h - 4);
+  const subTxt = segPreview
+    ? `Slice pore ε = ${(segPreview.poreFrac * 100).toFixed(1)}% · solid ${(segPreview.solidFrac * 100).toFixed(1)}%${segPreview.binderFrac > 0.005 ? ` · binder ${(segPreview.binderFrac * 100).toFixed(1)}%` : ""}`
+    : "Greyscale intensity distribution (0 – 255)";
+  c.fillText(subTxt, padL + Math.max(0, (pw - c.measureText(subTxt).width) * 0.5), h - 4);
 }
 
 function renderSummaryTables() {
@@ -768,7 +845,7 @@ function syncCompareSelectors() {
     selL.innerHTML = rawOpts.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
     selR.innerHTML = rawOpts.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
     selL.value = rawOpts.some(([v]) => v === prevL) ? prevL : "dls_i12_451";
-    selR.value = rawOpts.some(([v]) => v === prevR && prevR !== selL.value) ? prevR : "oi_ceramic_100";
+    selR.value = rawOpts.some(([v]) => v === prevR && prevR !== selL.value) ? prevR : "nmc_cathode_nanoct";
   } else {
     const runs = state.history;
     if (!runs.length) return;
@@ -811,9 +888,9 @@ async function renderCompareTab() {
   }
 
   const kl = document.getElementById("cmp-left-tp").value || "dls_i12_451";
-  const kr = document.getElementById("cmp-right-tp").value || "oi_ceramic_100";
+  const kr = document.getElementById("cmp-right-tp").value || "nmc_cathode_nanoct";
   const dl = XCT_DATASETS[kl] || XCT_DATASETS.dls_i12_451;
-  const dr = XCT_DATASETS[kr] || XCT_DATASETS.oi_ceramic_100;
+  const dr = XCT_DATASETS[kr] || XCT_DATASETS.nmc_cathode_nanoct;
   zL.max = String(dl.shape[0] - 1);
   zR.max = String(dr.shape[0] - 1);
   const slL = Math.min(dl.shape[0] - 1, parseInt(zL.value, 10) || Math.floor(dl.shape[0] / 2));
@@ -868,7 +945,7 @@ function renderValidationTab() {
     {
       key: "i12_xct",
       title: "4. Diamond Light Source I12 carbon felt XCT (451 kPa)",
-      desc: "Streams the 1.30 µm/px synchrotron micro-CT centre 64³ ROI and checks in-browser 2-level Multigrid against compiled C++ AMReX OpenImpala 5.2.0 reference (τ_Z = 1.542, ε = 62.1%).",
+      desc: "Streams the full Z-destriped synchrotron micro-CT scan (2× pooled 64×96×96 @ 2.60 µm/px, phase-contrast segmented) and checks browser 2-level Multigrid against compiled C++ AMReX OpenImpala 5.2.0 reference (τ_Z = 1.549, ε = 63.5%).",
       btn: "Run DLS I12 reference check"
     }
   ];
@@ -940,16 +1017,19 @@ async function runValidationBenchmark(key, btn) {
       }, onProg);
       summaryStr = `τ_Z = ${run.tau.toFixed(3)} · Peak throat flux = ${run.zoomRoi.peakFlux.toFixed(1)}× · |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%`;
     } else {
-      // Sync sidebar directly to Real XCT -> DLS I12 451 kPa (1.30 um/px) so controls match active results
+      // Sync sidebar directly to Real XCT -> DLS I12 451 kPa (full2x, phase-contrast) so controls match active results
       document.getElementById("xray-ds").value = "dls_i12_451";
-      document.getElementById("inp-roi-side").value = "64";
       await syncXrayControlsToDataset();
+      document.getElementById("inp-roi-side").value = "full2x";
+      document.getElementById("xray-seg-mode").value = "phase_contrast";
+      state.xraySegMode = "phase_contrast";
+      syncXrayRoiSliderVisibility();
       switchSourceMode("xray", { keepSimView: true });
 
-      const ext = await extractXctRoiPhaseVolume("dls_i12_451", { cx: 96, cy: 96, cz: 64, sideXY: 64, sideZ: 64 });
+      const ext = await extractXctRoiPhaseVolume("dls_i12_451", { roiMode: "full2x", segMode: "phase_contrast" });
       run = await runSolverJob({
-        id: "val_dls_i12_451_64",
-        label: "DLS I12 Carbon Felt (451 kPa) · Centre 64³ ROI",
+        id: "val_dls_i12_451_full2x",
+        label: "DLS I12 Carbon Felt (451 kPa) · Full Scan 2×",
         provenance: "benchmark_xct",
         materialClass: "felt",
         xctKey: "dls_i12_451",
@@ -957,11 +1037,11 @@ async function runValidationBenchmark(key, btn) {
         genKind: "felt",
         phase: ext.phase,
         nz: ext.nz, ny: ext.ny, nx: ext.nx,
-        voxUm: ext.ds.voxUm,
+        voxUm: ext.voxUm,
         clampingKpa: 451,
         cbdDiffusivity: 0.0
       }, onProg);
-      const cppRef = 1.542;
+      const cppRef = 1.549;
       const relDiff = (((run.tau - cppRef) / cppRef) * 100).toFixed(1);
       summaryStr = `ε = ${(run.porosity * 100).toFixed(1)}% · τ_Z = ${run.tau.toFixed(3)} vs C++ AMReX ${cppRef} (${relDiff >= 0 ? "+" : ""}${relDiff}%) · σ_eff = ${run.sigmaZ.toFixed(4)}`;
     }
@@ -1213,6 +1293,25 @@ function bindEvents() {
     renderPrimaryViewport();
   });
   document.getElementById("xray-cmap").addEventListener("change", () => renderPrimaryViewport());
+  document.getElementById("xray-seg-mode")?.addEventListener("change", (e) => {
+    state.xraySegMode = e.target.value;
+    syncXrayRoiSliderVisibility();
+    renderPrimaryViewport();
+  });
+  document.getElementById("inp-xray-man-thr")?.addEventListener("input", (e) => {
+    state.xrayManualThr = parseInt(e.target.value, 10) || 128;
+    const lbl = document.getElementById("val-xray-man-thr");
+    if (lbl) lbl.textContent = String(state.xrayManualThr);
+    renderPrimaryViewport();
+  });
+  document.getElementById("chk-xray-invert")?.addEventListener("change", (e) => {
+    state.xrayInvert = e.target.checked;
+    renderPrimaryViewport();
+  });
+  document.getElementById("chk-xray-overlay")?.addEventListener("change", (e) => {
+    state.xrayShowOverlay = e.target.checked;
+    renderPrimaryViewport();
+  });
   document.getElementById("inp-roi-cx").addEventListener("input", (e) => {
     document.getElementById("val-roi-cx").textContent = `x = ${e.target.value} px`;
     renderPrimaryViewport();
@@ -1221,7 +1320,10 @@ function bindEvents() {
     document.getElementById("val-roi-cy").textContent = `y = ${e.target.value} px`;
     renderPrimaryViewport();
   });
-  document.getElementById("inp-roi-side").addEventListener("change", () => renderPrimaryViewport());
+  document.getElementById("inp-roi-side").addEventListener("change", () => {
+    syncXrayRoiSliderVisibility();
+    renderPrimaryViewport();
+  });
   document.getElementById("btn-sim-roi").addEventListener("click", (e) => simulateSelectedXctRegion(e.currentTarget));
 
   // Upload controls
@@ -1351,8 +1453,10 @@ function bindEvents() {
     const rIdx = Math.min(hit.ph - 1, Math.max(0, Math.floor(((my - hit.dy) / hit.dh) * hit.ph)));
     const i2 = rIdx * hit.pw + cIdx;
     if (hit.sliceU8) {
+      const pNames = ["Pore (0)", "Solid (1)", "Binder (2)"];
+      const segBit = hit.segPhase2d ? ` · Seg: ${pNames[hit.segPhase2d[i2]] || "Solid (1)"}` : "";
       probeEl.textContent =
-        `(${(cIdx * hit.voxUm).toFixed(1)}, ${(rIdx * hit.voxUm).toFixed(1)}) µm · Voxel [${cIdx}, ${rIdx}] · Intensity = ${hit.sliceU8[i2]} / 255`;
+        `(${(cIdx * hit.voxUm).toFixed(1)}, ${(rIdx * hit.voxUm).toFixed(1)}) µm · Voxel [${cIdx}, ${rIdx}] · Intensity = ${hit.sliceU8[i2]} / 255${segBit}`;
       return;
     }
     const pNames = ["Pore (0)", "Solid (1)", "Binder (2)"];

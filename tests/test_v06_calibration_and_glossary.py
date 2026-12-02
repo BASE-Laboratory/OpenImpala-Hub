@@ -29,15 +29,11 @@ def test_dls_i12_zarr_unified_at_1p30_um_and_duplicate_removed() -> None:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js required for JS generator calibration check")
 def test_fixed_seed_felt_calibration_and_three_phase_tau_identity() -> None:
-    """Verify fixed-seed Carbon Felt matches DLS I12 451 kPa scan and cathode satisfies eps / tau == D_eff."""
-    # 1. Measure real DLS I12 451 kPa centre 64^3 ROI at 1.30 um/px
+    """Verify fixed-seed Carbon Felt matches DLS I12 451 kPa scan REV and cathode satisfies eps / tau == D_eff."""
+    # 1. Measure real Z-destriped DLS I12 451 kPa full scan REV (128x192x192 at 1.30 um/px)
     vol = bc.read_ome_zarr(REPO_ROOT / "docs_site" / "data" / "dls_i12_451kpa.ome.zarr")
-    raw = np.asarray(vol.data)[32:96, 64:128, 64:128]
-    w = np.ones((3, 3, 3), dtype=np.float32)
-    w[1, 1, 1] = 4.0
-    w /= w.sum()
-    filt = np.rint(convolve(raw.astype(np.float32), w, mode="nearest")).astype(np.uint8)
-    phase_real = (filt > threshold_otsu(filt)).astype(np.int32)
+    raw = np.asarray(vol.data)
+    phase_real = (raw > threshold_otsu(raw)).astype(np.int32)
     with oi.Session():
         real_eps = oi.volume_fraction(phase_real, phase=0).fraction
         real_tau_z = oi.tortuosity(phase_real, phase=0, direction="z", voxel_size=1.30e-6).tortuosity
@@ -205,3 +201,99 @@ def test_banned_glossary_and_broken_api_strings_absent() -> None:
         low = text.lower()
         for bad in banned_substrings:
             assert bad.lower() not in low, f"Found banned phrase {bad!r} in {path.relative_to(REPO_ROOT)}"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js required for JS XCT segmentation audit")
+def test_v063_curated_real_xct_datasets_and_segmentation_models() -> None:
+    """Verify all 5 curated v0.6.3 Real XCT stores, 3-phase NMC Multi-Otsu, GDL pores, I13 zero-noise, and ceramic polarity."""
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    import socket
+    import threading
+
+    docs_dir = REPO_ROOT / "docs_site"
+    data_dir = docs_dir / "data"
+    assert not (data_dir / "nlm25_dendritic_xct.ome.zarr").exists()
+    for store_name in [
+        "dls_i12_451kpa.ome.zarr",
+        "nmc_cathode_nanoct.ome.zarr",
+        "gdl_carbon_paper.ome.zarr",
+        "dls_i13_zn13x_capillary.ome.zarr",
+        "openimpala_ceramic_100.ome.zarr",
+    ]:
+        assert (data_dir / store_name / "0" / ".zarray").is_file(), f"Missing {store_name}"
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+
+    handler = partial(SimpleHTTPRequestHandler, directory=str(docs_dir))
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        node_xct = f"""
+import {{ extractXctRoiPhaseVolume, fetchXctSlice, segmentSlicePreview2D }} from "./docs_site/js/zarr_io.js";
+const origFetch = globalThis.fetch;
+globalThis.fetch = (u, opts) => origFetch(new URL(u, "http://127.0.0.1:{port}/"), opts);
+
+function counts(phase) {{
+  let p0 = 0, p1 = 0, p2 = 0;
+  for (let i = 0; i < phase.length; i++) {{
+    if (phase[i] === 0) p0++;
+    else if (phase[i] === 1) p1++;
+    else p2++;
+  }}
+  const n = phase.length;
+  return {{ pore: p0 / n, solid: p1 / n, binder: p2 / n }};
+}}
+
+const i12 = await extractXctRoiPhaseVolume("dls_i12_451", {{ roiMode: "full2x", segMode: "phase_contrast" }});
+const nmc = await extractXctRoiPhaseVolume("nmc_cathode_nanoct", {{ roiMode: "full2x", segMode: "multi_otsu_3phase" }});
+const gdl = await extractXctRoiPhaseVolume("gdl_carbon_paper", {{ roiMode: "full2x", segMode: "phase_contrast" }});
+const i13Full = await extractXctRoiPhaseVolume("dls_i13_zn13x", {{ roiMode: "full2x", segMode: "global_otsu" }});
+// Uniform interior Zeolite 13X crystal ROI (previously produced 50/50 salt-and-pepper noise!)
+const i13Interior = await extractXctRoiPhaseVolume("dls_i13_zn13x", {{
+  cx: 245, cy: 165, cz: 24, roiMode: "64", segMode: "global_otsu"
+}});
+const cer = await extractXctRoiPhaseVolume("oi_ceramic_100", {{ roiMode: "full2x", segMode: "global_otsu" }});
+const slNmc = await fetchXctSlice("nmc_cathode_nanoct", 48);
+const prevNmc = segmentSlicePreview2D(slNmc.slice, slNmc.ny, slNmc.nx, slNmc.ds, {{ segMode: "multi_otsu_3phase" }});
+
+console.log(JSON.stringify({{
+  i12: counts(i12.phase),
+  nmc: counts(nmc.phase),
+  gdl: counts(gdl.phase),
+  i13Full: counts(i13Full.phase),
+  i13Interior: counts(i13Interior.phase),
+  cer: counts(cer.phase),
+  nmcPreviewThresholds: prevNmc.thresholds
+}}));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_xct],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        res = json.loads(proc.stdout.strip().splitlines()[-1])
+
+        # 1. DLS I12 451 kPa full2x phase-contrast felt: ~63.5% pore
+        assert 0.59 <= res["i12"]["pore"] <= 0.68
+        # 2. NMC cathode nano-CT 3-phase Multi-Otsu: realistic pore (~31%), binder (~28%), active (~41%)
+        assert 0.22 <= res["nmc"]["pore"] <= 0.40
+        assert 0.16 <= res["nmc"]["binder"] <= 0.38
+        assert 0.30 <= res["nmc"]["solid"] <= 0.52
+        assert len(res["nmcPreviewThresholds"]) == 2
+        # 3. Carbon-paper GDL micro-CT: open macro-pores preserved (~78% pore, never filled into solid!)
+        assert 0.70 <= res["gdl"]["pore"] <= 0.86
+        # 4. DLS I13-2 Zeolite 13X: interior crystal ROI is >95% solid (97.0%, zero 50/50 photon-noise static!)
+        assert 0.45 <= res["i13Full"]["pore"] <= 0.66
+        assert res["i13Interior"]["solid"] >= 0.95
+        # 5. OpenImpala 2-phase benchmark 100^3: fixed polarity -> ~60.2% raw / ~64.0% 2x-pooled pore (NOT inverted 39.8% pore!)
+        assert 0.58 <= res["cer"]["pore"] <= 0.66
+    finally:
+        httpd.shutdown()
+

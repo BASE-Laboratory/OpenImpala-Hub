@@ -244,27 +244,38 @@ def discover_operando_datasets() -> dict[str, OperandoDataset]:
             timepoints=(Timepoint(label="Scan 169067 (1.625->3.25 µm)", path=i13_store, t_h=0.5),),
         )
 
-    nlm_store = zdir / "nlm25_dendritic_xct.ome.zarr"
-    nlm_csv = zdir / "nlm25_trace.csv"
-    if nlm_store.is_dir() and nlm_csv.is_file():
-        found["nlm25_xct"] = OperandoDataset(
-            key="nlm25_xct",
-            label="Dendritic / Porous Electrode Micro-CT (nlm25, 2.0 µm)",
-            voxel_size_um=2.0,
-            echem_csv=nlm_csv,
-            timepoints=(Timepoint(label="Slices 850–977 (256x256 crop)", path=nlm_store, t_h=0.5),),
+    nmc_store = zdir / "nmc_cathode_nanoct.ome.zarr"
+    nmc_csv = zdir / "nmc_cathode_nanoct.csv"
+    if nmc_store.is_dir() and nmc_csv.is_file():
+        found["nmc_cathode_nanoct"] = OperandoDataset(
+            key="nmc_cathode_nanoct",
+            label="Commercial NMC Li-Ion Cathode Nano-CT (0.26 µm/px)",
+            voxel_size_um=0.26,
+            echem_csv=nmc_csv,
+            timepoints=(Timepoint(label="Dual-mode X-ray nano-CT (Zenodo 12633623)", path=nmc_store, t_h=0.5),),
+        )
+
+    gdl_store = zdir / "gdl_carbon_paper.ome.zarr"
+    gdl_csv = zdir / "gdl_carbon_paper.csv"
+    if gdl_store.is_dir() and gdl_csv.is_file():
+        found["gdl_carbon_paper"] = OperandoDataset(
+            key="gdl_carbon_paper",
+            label="Carbon-Paper Gas Diffusion Layer Micro-CT (2.25 µm/px)",
+            voxel_size_um=2.25,
+            echem_csv=gdl_csv,
+            timepoints=(Timepoint(label="Toray carbon-paper GDL (Zenodo 12633623)", path=gdl_store, t_h=0.5),),
         )
 
     # 3. Fallback to OpenImpala cached TIFF if OME-Zarr store was not built
     if "oi_2phase" not in found:
         try:
             oi_tif = oi.datasets.fetch_path("SampleData_2Phase_stack_3d_1bit.tif")
-            if oi_tif.is_file() and nlm_csv.is_file():
+            if oi_tif.is_file() and cer_csv.is_file():
                 found["oi_2phase"] = OperandoDataset(
                     key="oi_2phase",
                     label="OpenImpala Two-Phase Porous Medium (100³, 1.0 µm)",
                     voxel_size_um=1.0,
-                    echem_csv=nlm_csv,
+                    echem_csv=cer_csv,
                     timepoints=(Timepoint(label="100x100x100 binary stack", path=oi_tif, t_h=0.5),),
                 )
         except Exception:

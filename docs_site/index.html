@@ -305,7 +305,7 @@
     <aside>
       <div class="sec-heading">
         <span>Sample &amp; Physics</span>
-        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.6.2 · OpenImpala 5.2.0</span>
+        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.6.3 · OpenImpala 5.2.0</span>
       </div>
       <div class="source-bar" id="source-bar">
         <button class="source-btn active" data-src="generate" type="button">Generate 3D</button>
@@ -395,25 +395,52 @@
           <div class="field-head"><span>Public X-ray CT dataset</span></div>
           <select id="xray-ds">
             <option value="dls_i12_451">DLS I12 Carbon Felt · 451 kPa (1.30 µm/px)</option>
-            <option value="oi_ceramic_100">OpenImpala Porous Ceramic (100³, 1.0 µm/px)</option>
-            <option value="dls_i13_zn13x">DLS I13-2 Zeolite 13X (3.25 µm/px)</option>
-            <option value="nlm25_dendritic">Porous Electrode Micro-CT (2.0 µm/px)</option>
+            <option value="nmc_cathode_nanoct">Li-Ion NMC Cathode Nano-CT (0.26 µm/px)</option>
+            <option value="gdl_carbon_paper">Carbon-Paper GDL Micro-CT (2.25 µm/px)</option>
+            <option value="dls_i13_zn13x">DLS I13-2 Zeolite 13X + Ruby (3.25 µm/px)</option>
+            <option value="oi_ceramic_100">OpenImpala 2-Phase Benchmark (100³, binary ref)</option>
           </select>
         </div>
-        <div class="scale-note" id="xray-beamline-note">Diamond Light Source Beamline I12 · Synchrotron micro-CT (192 × 192 × 128 px)</div>
+        <div class="scale-note" id="xray-beamline-note">Diamond Light Source I12 · Compressed PAN carbon felt (192 × 192 × 128 px, Z-destriped)</div>
 
         <div class="field">
           <div class="field-head"><span>XY slice Z index</span><span class="readout" id="val-xray-z">64 / 127</span></div>
           <input type="range" id="inp-xray-z" min="0" max="127" step="1" value="64" />
         </div>
 
+        <div class="field">
+          <div class="field-head"><span>Segmentation model</span><span class="readout" id="val-xray-seg-thr">Auto</span></div>
+          <select id="xray-seg-mode">
+            <option value="auto">Auto (dataset-tuned)</option>
+            <option value="phase_contrast">Phase-contrast + hole fill (fibres)</option>
+            <option value="multi_otsu_3phase">3-phase Multi-Otsu (pore / binder / active)</option>
+            <option value="global_otsu">Global Otsu + despeckle (2-phase)</option>
+            <option value="manual">Manual greyscale threshold</option>
+          </select>
+        </div>
+
+        <div class="field hidden" id="wrap-xray-manual">
+          <div class="field-head"><span>Manual threshold</span><span class="readout" id="val-xray-man-thr">128</span></div>
+          <input type="range" id="inp-xray-man-thr" min="5" max="250" step="1" value="128" />
+          <label style="font-size:11px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin-top:3px;">
+            <input type="checkbox" id="chk-xray-invert" /> Invert phase (dark = solid)
+          </label>
+        </div>
+
+        <div class="field" style="margin-bottom:9px;">
+          <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+            <input type="checkbox" id="chk-xray-overlay" checked /> Show live segmentation contours
+          </label>
+        </div>
+
         <div class="field" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div>
-            <div class="field-head"><span>3D ROI cube</span></div>
+            <div class="field-head"><span>3D solve region</span></div>
             <select id="inp-roi-side">
-              <option value="48">48³ px</option>
-              <option value="64" selected>64³ px</option>
-              <option value="80">80³ px</option>
+              <option value="full2x" selected>Full scan (pooled)</option>
+              <option value="80">80³ px ROI</option>
+              <option value="64">64³ px ROI</option>
+              <option value="48">48³ px ROI</option>
             </select>
           </div>
           <div>
@@ -426,13 +453,15 @@
           </div>
         </div>
 
-        <div class="field">
-          <div class="field-head"><span>ROI centre X</span><span class="readout" id="val-roi-cx">x = 96 px</span></div>
-          <input type="range" id="inp-roi-cx" min="16" max="176" step="2" value="96" />
-        </div>
-        <div class="field">
-          <div class="field-head"><span>ROI centre Y</span><span class="readout" id="val-roi-cy">y = 96 px</span></div>
-          <input type="range" id="inp-roi-cy" min="16" max="176" step="2" value="96" />
+        <div id="wrap-roi-sliders">
+          <div class="field">
+            <div class="field-head"><span>ROI centre X</span><span class="readout" id="val-roi-cx">x = 96 px</span></div>
+            <input type="range" id="inp-roi-cx" min="16" max="176" step="2" value="96" />
+          </div>
+          <div class="field">
+            <div class="field-head"><span>ROI centre Y</span><span class="readout" id="val-roi-cy">y = 96 px</span></div>
+            <input type="range" id="inp-roi-cy" min="16" max="176" step="2" value="96" />
+          </div>
         </div>
 
         <button class="btn btn-primary" id="btn-sim-roi" type="button">Segment &amp; Solve 3D XCT ROI</button>
@@ -530,6 +559,11 @@
 
         <!-- Right Metrics & Coupled Electrochemistry Column -->
         <div>
+          <div id="right-xray-box" class="hidden" style="margin-bottom:14px;">
+            <div class="sec-heading"><span>Active slice intensity histogram &amp; thresholds</span></div>
+            <div class="chart-box"><canvas id="right-xray-canvas" height="178"></canvas></div>
+          </div>
+
           <div class="sec-heading"><span>3D transport properties</span></div>
           <table class="results-table" id="results-table"></table>
 
@@ -544,10 +578,6 @@
           <div id="right-sim-box">
             <div class="field-head" style="margin-bottom:5px;"><span id="right-dis-title">VRFB polarization curve (1.6 M V)</span></div>
             <div class="chart-box"><canvas id="right-discharge-canvas" height="196"></canvas></div>
-          </div>
-          <div id="right-xray-box" class="hidden">
-            <div class="field-head" style="margin-bottom:5px;"><span>Active slice intensity histogram</span></div>
-            <div class="chart-box"><canvas id="right-xray-canvas" height="185"></canvas></div>
           </div>
         </div>
       </div>
