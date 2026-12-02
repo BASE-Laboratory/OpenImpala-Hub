@@ -209,21 +209,28 @@ def discover_operando_datasets() -> dict[str, OperandoDataset]:
                     timepoints=tuple(tps_cu),
                 )
 
-    # 2. Real bundled synchrotron & micro-CT OME-Zarr v0.4 datasets in docs_site/data/
+    # 2. Real bundled synchrotron & micro-CT OME-Zarr v0.4 datasets in docs_site/data/ (ring-audited)
     zdir = _bundled_zarr_dir()
-    i12_stores = [
-        (0.5, "68 kPa (0.008 mV/V)", zdir / "dls_i12_068kpa.ome.zarr"),
-        (1.5, "238 kPa (0.028 mV/V)", zdir / "dls_i12_238kpa.ome.zarr"),
-        (2.5, "451 kPa (0.053 mV/V)", zdir / "dls_i12_451kpa.ome.zarr"),
-    ]
+    cer_store = zdir / "openimpala_ceramic_100.ome.zarr"
+    cer_csv = zdir / "openimpala_ceramic_100.csv"
+    if cer_store.is_dir() and cer_csv.is_file():
+        found["oi_2phase"] = OperandoDataset(
+            key="oi_2phase",
+            label="OpenImpala Ceramic Porous Medium Micro-CT (100³, 1.0 µm)",
+            voxel_size_um=1.0,
+            echem_csv=cer_csv,
+            timepoints=(Timepoint(label="100x100x100 binary ceramic XCT", path=cer_store, t_h=0.5),),
+        )
+
+    i12_451 = zdir / "dls_i12_451kpa.ome.zarr"
     i12_csv = zdir / "dls_i12_compression.csv"
-    if i12_csv.is_file() and all(p.is_dir() for _, _, p in i12_stores):
+    if i12_451.is_dir() and i12_csv.is_file():
         found["dls_i12_felt"] = OperandoDataset(
             key="dls_i12_felt",
-            label="DLS I12 Virgin Carbon Felt · Compression (68–451 kPa, 1.6 µm)",
+            label="DLS I12 Virgin PAN Carbon Felt · 451 kPa (1.6 µm, polar de-ringed)",
             voxel_size_um=1.6,
             echem_csv=i12_csv,
-            timepoints=tuple(Timepoint(label=lbl, path=p, t_h=th) for th, lbl, p in i12_stores),
+            timepoints=(Timepoint(label="451 kPa (0.053 mV/V, off-axis)", path=i12_451, t_h=2.5),),
         )
 
     i13_store = zdir / "dls_i13_zn13x_capillary.ome.zarr"
@@ -248,19 +255,20 @@ def discover_operando_datasets() -> dict[str, OperandoDataset]:
             timepoints=(Timepoint(label="Slices 850–977 (256x256 crop)", path=nlm_store, t_h=0.5),),
         )
 
-    # 3. Canonical OpenImpala 100^3 two-phase stack if cached locally
-    try:
-        oi_tif = oi.datasets.fetch_path("SampleData_2Phase_stack_3d_1bit.tif")
-        if oi_tif.is_file() and nlm_csv.is_file():
-            found["oi_2phase"] = OperandoDataset(
-                key="oi_2phase",
-                label="OpenImpala Two-Phase Porous Medium (100³, 1.0 µm)",
-                voxel_size_um=1.0,
-                echem_csv=nlm_csv,
-                timepoints=(Timepoint(label="100x100x100 binary stack", path=oi_tif, t_h=0.5),),
-            )
-    except Exception:
-        pass
+    # 3. Fallback to OpenImpala cached TIFF if OME-Zarr store was not built
+    if "oi_2phase" not in found:
+        try:
+            oi_tif = oi.datasets.fetch_path("SampleData_2Phase_stack_3d_1bit.tif")
+            if oi_tif.is_file() and nlm_csv.is_file():
+                found["oi_2phase"] = OperandoDataset(
+                    key="oi_2phase",
+                    label="OpenImpala Two-Phase Porous Medium (100³, 1.0 µm)",
+                    voxel_size_um=1.0,
+                    echem_csv=nlm_csv,
+                    timepoints=(Timepoint(label="100x100x100 binary stack", path=oi_tif, t_h=0.5),),
+                )
+        except Exception:
+            pass
 
     if not found:
         demo = ensure_operando_demo_staged()

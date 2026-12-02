@@ -8,17 +8,17 @@ app_port: 7860
 license: bsd-3-clause
 ---
 
-# The OpenImpala Hub (`v0.4.3`)
+# The OpenImpala Hub (`v0.5.0`)
 
 [![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
 [![Layer 4: Service](https://img.shields.io/badge/BASE_Lab-Layer_4_Service-0d9488)](AGENTS.md)
-[![OpenImpala](https://img.shields.io/badge/Solver-OpenImpala_v5.x-2563eb)](https://github.com/BASE-Laboratory/OpenImpala)
+[![OpenImpala](https://img.shields.io/badge/Solver-OpenImpala_v5.2-2563eb)](https://github.com/BASE-Laboratory/OpenImpala)
 [![SMS Mechanics](https://img.shields.io/badge/Mechanics-SMS_Fortran_3D-7c3aed)](https://github.com/BASE-Laboratory/structural_mechanics_solver)
 [![Live Browser App](https://img.shields.io/badge/Live_Demo-GitHub_Pages-0035F5)](https://base-laboratory.github.io/OpenImpala-Hub/)
 
-**The OpenImpala Hub** is an interactive browser workbench for **3D electrode generation (`PorousDiff` & synthetic models)**, **out-of-core 4D X-ray tomography exploration (`BatteryExplorer`)**, **AMReX/HYPRE transport simulation (`OpenImpala`)**, **3D finite-volume elasticity (`SMS`)**, **simulated battery discharge (`0.5C–4C`)**, and **Bayesian compression planning**.
+**The OpenImpala Hub** is an interactive research workbench for **3D physics-based microstructure synthesis (`3D SDF` & spectral models)**, **ring-audited 3D/4D X-ray tomography streaming (`basecoat` + `BatteryExplorer`)**, **3-axis steady-state transport simulation (`OpenImpala`)**, **3D finite-volume elasticity (`SMS`)**, **Newman + Butler–Volmer rate capability (`0.5C–4C`)**, and **Bayesian Matérn-5/2 scan planning**.
 
-- **Always-On Browser Workbench (£0/mo GitHub Pages + OME-Zarr HTTP Chunk Streaming):** [https://base-laboratory.github.io/OpenImpala-Hub/](https://base-laboratory.github.io/OpenImpala-Hub/)
+- **Always-On Browser Workbench (£0/mo GitHub Pages + Web Worker 3D Solver + OME-Zarr Streaming):** [https://base-laboratory.github.io/OpenImpala-Hub/](https://base-laboratory.github.io/OpenImpala-Hub/)
 
 Developed by the **[BASE Laboratory](https://jameslehoux.com/)** at the University of Greenwich ([GitHub](https://github.com/BASE-Laboratory)).
 
@@ -27,20 +27,18 @@ Developed by the **[BASE Laboratory](https://jameslehoux.com/)** at the Universi
 
 ---
 
-## Key Capabilities (`v0.4.1`)
+## Key Capabilities (`v0.5.0`)
 
-1. **Three Sample Sources Front-and-Centre (`Generate` · `X-ray Scans` · `Upload`)**
-   - **`Generate` (`DLS I12 / PorousDiff` & Custom 3D Models):** Boots directly onto real **Diamond Light Source `I12` compressed virgin carbon-felt synchrotron scans (`68`, `238`, `451 kPa`)** alongside `PorousDiff` galleries, real `100³` two-phase porous micro-CT (`SampleData_2Phase_stack_3d_1bit.tif`), custom fibrous felt with catalyst shells, 3-phase battery cathodes (`NMC + binder`), sphere packings, random porous foams, and exact analytical verification cubes — with 1-click `.ome.zarr.zip` volume export.
-   - **`X-ray Scans` (`BatteryExplorer` Out-of-Core 4D Engine + Bundled Synchrotron Data):** Ships with `16.7 MB` of RFC 1950 `zlib` multiscale OME-Zarr v0.4 stores shared zero-copy between Python (`basecoat`) and browser `DecompressionStream('deflate')`:
-     - **Diamond Light Source `I12` In-Situ Virgin Carbon Felt (`68`, `238`, `451 kPa` @ `1.6 µm/px`, `128 × 192 × 192`)**
+1. **Three Honest Sample Sources (`Generate 3D` · `Real XCT` · `Upload`)**
+   - **`Generate 3D` (Physics-Based 3D SDF & Spectral Synthesis):** Synthesises `64³–96³` 3D microstructures in a dedicated Web Worker (and in Python `generators.py`): polydisperse crimped PAN carbon felt with intersection resin menisci (`phase = 2`), contact-jammed polydisperse 3-phase battery cathodes (`NMC/LFP + capillary-throat CBD`), anisotropic bicontinuous spinodal cermets, and exact analytical verification benchmarks (`BCC Maxwell sphere lattice`, `pinhole bottleneck`, `straight-channel cube`).
+   - **`Real XCT` (Ring-Audited OME-Zarr v0.4 Synchrotron & Micro-CT Library):** Ships with `9.5 MB` of RFC 1950 `zlib` multiscale OME-Zarr v0.4 stores gated by an automated tomographic ring-artifact audit (`radial_ring_r2 < 0.08` + `basecoat.remove_rings_polar_conservative`):
+     - **Canonical `OpenImpala` Ceramic Porous Medium (`SampleData_2Phase_stack_3d_1bit.tif`, `1.0 µm/px`, `100 × 100 × 100`)**
+     - **Diamond Light Source `I12` Off-Axis Virgin PAN Carbon Felt (`451 kPa` @ `1.6 µm/px`, `128 × 192 × 192`, polar de-ringed, `ring_r2 = 0.034`)**
      - **Diamond Light Source `I13-2` Zeolite 13X Capillary + `500 µm` Ruby Fiducial (`3.25 µm/px`, `48 × 400 × 400`, Zenodo [`10.5281/zenodo.14245751`](https://doi.org/10.5281/zenodo.14245751), Green et al., *Sci. Data* 12, 329 (2025))**
      - **Segmented Dendritic / Porous Electrode Micro-CT (`binarised_nlm25`, `2.0 µm/px`, `128 × 256 × 256`)**
-     - Supports full-resolution external `ag_cell` / `cu_cell` operando `.tif` / `.ome.zarr` stacks via `$OPENIMPALA_HUB_OPERANDO_DIR`, thread-safe lazy slice streaming, `dask.delayed` 3D slab pooling, radial Hough-circle rim masking (`r/R`), lockstep-Z comparison, and **native `1x1x1` (`step=1`) selected-region physics simulation**.
-   - **`Upload` (Bring Your Own Scan):** UUID-isolated `.tif`, `.ome.zarr.zip`, `.npy`, and `.h5` ingestion with live Otsu/manual threshold preview, anisotropic `(dz, dy, dx)` µm calibration, and solid-mass-conserving virtual Z-compression.
-2. **Coupled Layer-3 Transport (`OpenImpala`) & 3D Mechanics (`SMS`)**
-   - Solves 3-axis pathway tortuosity $(\tau_x, \tau_y, \tau_z)$, effective ion diffusivity, solid electrical wiring, $3\times 3$ periodic homogenisation tensors, subvolume REV convergence, 6-connected **Percolating / Dead-End / Trapped** pore partitioning, and optional 3D Young's modulus + von Mises stress fields (`SMS`).
-3. **Simulated Battery Discharge (`0.5C–4C`), Bayesian Scan Planning & Plain-English Design**
-   - Styled directly alongside [`jameslehoux.com`](https://jameslehoux.com/) (`BASE Lab Signature` `#FCD0B1` / `#2F3E46` / `#0035F5` + persistent `Warm Darkroom` `#222222` dark mode in pure Vanilla CSS), pairing plain-English explanations and `(i)` disclosure popovers with exact PyBaMM / Faraday BPX exports and reproducible `.zip` report bundles.
+   - **`Upload` (Bring Your Own Scan):** Spec-compliant `.npy` (any dtype/endianness/shape), `.tif`, `.ome.zarr.zip`, and `.h5` ingestion with automatic Otsu thresholding and physical `µm` calibration.
+2. **2-Level Multigrid 3-Axis Transport, 3D DDA Ray-Cast Cutaway & HPC Export**
+   - Solves 3-axis pathway tortuosity $(\tau_x, \tau_y, \tau_z)$, anisotropy $(\tau_z / \tau_{xy})$, 26-connected solid conduction $(\sigma_{\text{eff},z}/\sigma_0)$, Cauchy interfacial surface area, and 3D flux-bottleneck `Zoom-ROI` boxes; renders smooth-shaded 3D Amanatides–Woo DDA ray-cast cutaways with mouse orbit/zoom; and generates copy-pasteable `openimpala v5.2` + `basecoat` Python scripts alongside Faraday `BPX` JSON bundles.
 
 ---
 

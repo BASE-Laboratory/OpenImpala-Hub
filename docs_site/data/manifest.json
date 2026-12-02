@@ -1,46 +1,28 @@
 {
-  "version": "0.4.1",
-  "primary_dataset": "DLS I12 Virgin Carbon Felt \u00b7 In-Situ Compression (1.6 um)",
-  "dls_i12_timepoints": [
+  "version": "0.5.0",
+  "ring_gate_max_r2": 0.08,
+  "curated_xct_stores": [
     {
-      "store": "dls_i12_068kpa.ome.zarr",
-      "label": "0.008 mV/V (68 kPa)",
-      "time_h": 0.5,
-      "clamping_kpa": 68.0,
+      "store": "openimpala_ceramic_100.ome.zarr",
+      "label": "OpenImpala Ceramic Porous Medium Micro-CT (100^3, 1.0 um)",
       "shape_zyx": [
-        128,
-        192,
-        192
+        100,
+        100,
+        100
       ],
       "chunks_zyx": [
-        16,
-        192,
-        192
+        25,
+        100,
+        100
       ],
-      "voxel_um": 1.6
-    },
-    {
-      "store": "dls_i12_238kpa.ome.zarr",
-      "label": "0.028 mV/V (238 kPa)",
-      "time_h": 1.5,
-      "clamping_kpa": 238.0,
-      "shape_zyx": [
-        128,
-        192,
-        192
-      ],
-      "chunks_zyx": [
-        16,
-        192,
-        192
-      ],
-      "voxel_um": 1.6
+      "voxel_um": 1.0
     },
     {
       "store": "dls_i12_451kpa.ome.zarr",
-      "label": "0.053 mV/V (451 kPa)",
-      "time_h": 2.5,
+      "segmented_store": "dls_i12_felt_451kpa.ome.zarr",
+      "label": "DLS I12 Virgin PAN Carbon Felt \u00b7 451 kPa (0.053 mV/V, 1.6 um)",
       "clamping_kpa": 451.0,
+      "ring_r2": 0.0338,
       "shape_zyx": [
         128,
         192,
@@ -52,21 +34,20 @@
         192
       ],
       "voxel_um": 1.6
-    }
-  ],
-  "additional_stores": [
+    },
     {
       "store": "dls_i13_zn13x_capillary.ome.zarr",
       "label": "DLS I13-2 Zeolite 13X Capillary + Ruby Sphere (3.25 um, Green et al. 2025)",
+      "ring_r2": 0.0079,
       "shape_zyx": [
         48,
         400,
         400
       ],
       "chunks_zyx": [
-        16,
-        480,
-        480
+        8,
+        400,
+        400
       ],
       "voxel_um": 3.25
     },

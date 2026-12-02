@@ -101,19 +101,16 @@ def generate_carbon_felt(
     coating_fraction: float = 0.08,
     seed: int = 42,
 ) -> np.ndarray:
-    """Synthesise a 3D anisotropic non-woven fibrous carbon-felt microstructure `(Nz, Ny, Nx)`.
+    """Synthesise a 3D anisotropic non-woven PAN carbon-felt microstructure `(Nz, Ny, Nx)`.
 
     Physics & geometry:
-    - Cylindrical carbon fibres (`phase = 1`) are oriented predominantly in the `XY` bedding
-      plane (`|dz/dl| ~ in_plane_bias`), with a minor through-plane Z-bridging population so
-      mechanical Z-compression brings adjacent fibre mats into electrical contact.
-    - Applying `compression_strain` (`eps_z in [0, 0.76]`) compresses fibre Z-centres and
-      vertical pitch by `1 / (1 - eps_z)`, increasing solid fraction from `1 - base_porosity`
-      at zero load up to dense jammed mats at high load while preserving deterministic seed
-      correspondence across a compression sweep.
-    - When `coating_fraction > 0`, a hierarchical surface-supported catalyst/binder shell
-      (`phase = 2`) is deposited exclusively onto pore-adjacent fibre surfaces (zero floating
-      catalyst islands).
+    - Polydisperse cylindrical PAN carbon fibres (`phase = 1`, lognormal radius CV ~12%) with
+      natural sinusoidal crimp are oriented predominantly in the `XY` bedding plane
+      (`|dz/dl| ~ in_plane_bias`), plus an inclined Z-tie population so Z-clamping brings
+      adjacent fibre mats into electrical percolation.
+    - Tracks exact first- and second-nearest fibre surface signed distances `(d1, d2)` so
+      resin/catalyst binder webs (`phase = 2`) condense preferentially as saddle menisci at
+      fibre crossings (`d1 > 0` and `d1 + d2` minimal) with zero floating islands.
     """
     nz, ny, nx = (int(shape[0]), int(shape[1]), int(shape[2]))
     eps_z = min(max(float(compression_strain), 0.0), 0.76)
@@ -127,39 +124,42 @@ def generate_carbon_felt(
     domain_vol = float(nz * ny * nx)
     mean_len = 1.35 * float(max(ny, nx))
     single_fiber_vol = math.pi * (r_fib**2) * mean_len
-    n_fibers = max(14, int(round(1.38 * target_backbone_solid * domain_vol / single_fiber_vol)))
+    n_fibers = max(14, int(round(1.36 * target_backbone_solid * domain_vol / single_fiber_vol)))
 
-    # Reference Z-thickness prior to compression so the SAME seed tracks physical compression
     nz_uncompressed = float(nz) * compaction_factor
     z_scale = 1.0 / compaction_factor
 
-    vol = np.zeros((nz, ny, nx), dtype=np.int32)
-    r2 = r_fib * r_fib
-    pad = int(math.ceil(r_fib + 1.0))
+    d1 = np.full((nz, ny, nx), 1e6, dtype=np.float32)
+    d2 = np.full((nz, ny, nx), 1e6, dtype=np.float32)
 
     for i in range(n_fibers):
+        r_loc = r_fib * float(np.clip(math.exp(rng.normal(0.0, 0.12)), 0.78, 1.32))
         cy = float(rng.uniform(-0.1 * ny, 1.1 * ny))
         cx = float(rng.uniform(-0.1 * nx, 1.1 * nx))
         cz_ref = float(rng.uniform(0.0, nz_uncompressed))
         cz = cz_ref * z_scale
-        if cz < -r_fib or cz > nz + r_fib:
+        if cz < -r_loc - 1.0 or cz > nz + r_loc + 1.0:
             continue
 
         phi = float(rng.uniform(0.0, math.pi))
-        # ~16% inclined Z-tie fibres + ~84% XY-bedding fibres flattened further under compression
-        if (i % 6) == 0:
-            tilt = float(rng.normal(0.0, 0.62 * (1.0 - 0.45 * eps_z)))
+        if (i % 8) == 0:
+            tilt = float(rng.normal(0.0, 0.52 * (1.0 - 0.45 * eps_z)))
         else:
-            tilt = float(rng.normal(0.0, float(in_plane_bias) * (1.0 - 0.55 * eps_z)))
+            tilt = float(rng.normal(0.0, float(in_plane_bias) * 0.78 * (1.0 - 0.58 * eps_z)))
 
         ux = math.cos(tilt) * math.cos(phi)
         uy = math.cos(tilt) * math.sin(phi)
         uz = math.sin(tilt)
+        # In-plane normal for gentle natural PAN fibre waviness/crimp
+        nx_perp, ny_perp = -math.sin(phi), math.cos(phi)
+        crimp_amp = 0.48 * r_loc * float(rng.uniform(0.4, 1.0))
+        crimp_phase = float(rng.uniform(0.0, 2.0 * math.pi))
 
         half_len = 0.68 * float(max(ny, nx, nz))
         p0z, p0y, p0x = cz - half_len * uz, cy - half_len * uy, cx - half_len * ux
         p1z, p1y, p1x = cz + half_len * uz, cy + half_len * uy, cx + half_len * ux
 
+        pad = int(math.ceil(r_loc * 1.15 + crimp_amp + 2.5))
         z0 = max(0, int(math.floor(min(p0z, p1z))) - pad)
         z1 = min(nz, int(math.ceil(max(p0z, p1z))) + pad + 1)
         y0 = max(0, int(math.floor(min(p0y, p1y))) - pad)
@@ -175,28 +175,153 @@ def generate_carbon_felt(
         dx = xx - p0x
         vz, vy, vx = (p1z - p0z), (p1y - p0y), (p1x - p0x)
         seg_len2 = max(vz * vz + vy * vy + vx * vx, 1e-9)
-        t = np.clip((dz * vz + dy * vy + dx * vx) / seg_len2, 0.0, 1.0)
-        dist2 = (dz - t * vz) ** 2 + (dy - t * vy) ** 2 + (dx - t * vx) ** 2
-        sub = vol[z0:z1, y0:y1, x0:x1]
-        sub[dist2 <= r2] = 1
+        t = np.clip((dz * vz + dy * vy + dx * vx) / seg_len2, 0.0, 1.0).astype(np.float32)
+        wave = crimp_amp * np.sin(2.0 * math.pi * 1.35 * t + crimp_phase)
+        # Area-conserving Z-contact flattening: widens fibre in XY while compressing Z height
+        z_squash = math.sqrt(1.0 + 0.34 * eps_z)
+        xy_inv = 1.0 / z_squash
+        rz = (dz - t * vz) * z_squash
+        ry = (dy - (t * vy + wave * ny_perp)) * xy_inv
+        rx = (dx - (t * vx + wave * nx_perp)) * xy_inv
+        sdf_loc = np.sqrt(rz * rz + ry * ry + rx * rx).astype(np.float32) - np.float32(r_loc)
 
-    # Deposit hierarchical surface-supported active coating (`phase = 2`) into adjacent pore shell
+        sub1 = d1[z0:z1, y0:y1, x0:x1]
+        sub2 = d2[z0:z1, y0:y1, x0:x1]
+        closer = sdf_loc < sub1
+        second = (~closer) & (sdf_loc < sub2)
+        sub2[closer] = sub1[closer]
+        sub1[closer] = sdf_loc[closer]
+        sub2[second] = sdf_loc[second]
+
+    vol = np.where(d1 <= 0.0, 1, 0).astype(np.int32)
+
+    # Deposit saddle-neck resin/catalyst meniscus (`phase = 2`) at fibre crossings & adjacent surface
     coat_target = max(0.0, float(coating_fraction)) * compaction_factor
     if coat_target > 1e-4:
-        dilated = ndimage.binary_dilation(vol == 1, iterations=1)
+        dilated = ndimage.binary_dilation(vol == 1, iterations=2)
         shell_mask = dilated & (vol == 0)
         shell_count = int(np.count_nonzero(shell_mask))
         if shell_count > 0:
-            # Correlated patchy catalyst/CBD deposition along fibre surfaces
-            noise = rng.standard_normal((nz, ny, nx)).astype(np.float32)
-            smooth = ndimage.gaussian_filter(noise, sigma=1.6, mode="nearest")
+            # Saddle score: lowest where two fibres cross (d1 small AND d2 small)
+            saddle_dist = d1 + 0.55 * np.minimum(d2, 4.5 * r_fib)
             desired_vox = min(shell_count, int(round(coat_target * domain_vol)))
             if desired_vox > 0:
-                shell_scores = smooth[shell_mask]
-                q = max(0.0, 1.0 - float(desired_vox) / float(shell_count))
-                thresh = float(np.quantile(shell_scores, q))
-                coat_vox = shell_mask & (smooth >= thresh)
-                vol[coat_vox] = 2
+                scores = saddle_dist[shell_mask]
+                q = min(1.0, float(desired_vox) / float(shell_count))
+                thresh = float(np.quantile(scores, q))
+                cand = shell_mask & (saddle_dist <= thresh)
+                # Keep only meniscus voxels 26-connected to solid fibres so zero islands float
+                touch = ndimage.binary_dilation(vol == 1, structure=np.ones((3, 3, 3), dtype=bool))
+                vol[cand & touch] = 2
+
+    return np.ascontiguousarray(vol, dtype=np.int32)
+
+
+def generate_calendered_cathode(
+    shape: tuple[int, int, int] = (64, 64, 64),
+    *,
+    porosity: float = 0.35,
+    binder_fraction: float = 0.12,
+    median_radius_vox: float = 5.2,
+    calender_strain: float = 0.10,
+    seed: int = 108,
+) -> np.ndarray:
+    """Synthesise a 3-phase calendered granular battery electrode `(Nz, Ny, Nx)`.
+
+    - `0`: Electrolyte pore network
+    - `1`: Polydisperse lognormal active-material secondary particles (NMC / LFP),
+      contact-relaxed so particles form a mechanically self-supporting 3D granular skeleton
+      (zero floating mid-air spheres).
+    - `2`: Nanoporous Carbon–Binder Domain (`CBD`) condensed as capillary meniscus bridges
+      inside inter-particle saddle throats (`d1 + 0.65 * d2` minimal).
+    """
+    nz, ny, nx = (int(shape[0]), int(shape[1]), int(shape[2]))
+    pore_target = min(max(float(porosity), 0.12), 0.80)
+    solid_total_target = 1.0 - pore_target
+    cbd_target = min(max(float(binder_fraction), 0.0), solid_total_target * 0.42)
+    active_target = max(0.08, solid_total_target - cbd_target)
+
+    r_med = max(2.2, float(median_radius_vox))
+    rng = np.random.default_rng(int(seed))
+    domain_vol = float(nz * ny * nx)
+    mean_v = (4.0 / 3.0) * math.pi * (r_med**3) * math.exp(4.5 * (0.18**2))
+    n_part = max(12, int(round(1.22 * active_target * domain_vol / mean_v)))
+
+    radii = (r_med * np.clip(np.exp(rng.normal(0.0, 0.18, size=n_part)), 0.65, 1.55)).astype(np.float64)
+    centers = np.column_stack(
+        [
+            rng.uniform(0.0, float(nz), size=n_part),
+            rng.uniform(0.0, float(ny), size=n_part),
+            rng.uniform(0.0, float(nx), size=n_part),
+        ]
+    )
+
+    # Iterative soft-sphere contact relaxation: prevent severe overlap while pulling floaters into contact
+    dims = np.array([float(nz), float(ny), float(nx)], dtype=np.float64)
+    for _ in range(18):
+        diff = centers[:, None, :] - centers[None, :, :]
+        dist = np.linalg.norm(diff, axis=2) + np.eye(n_part) * 1e9
+        r_sum = radii[:, None] + radii[None, :]
+        # Repel overlaps deeper than 14% necking
+        overlap = (0.88 * r_sum) - dist
+        mask_ov = overlap > 0.0
+        if np.any(mask_ov):
+            unit = diff / dist[:, :, None]
+            disp = np.sum(unit * (overlap * mask_ov)[:, :, None] * 0.28, axis=1)
+            centers = np.clip(centers + disp, 0.0, dims)
+        # Pull any particle whose nearest neighbour is > 0.96 * r_sum toward its nearest neighbour
+        nn_idx = np.argmin(dist - r_sum, axis=1)
+        nn_gap = dist[np.arange(n_part), nn_idx] - 0.94 * r_sum[np.arange(n_part), nn_idx]
+        floaters = nn_gap > 0.0
+        if np.any(floaters):
+            vec = centers[nn_idx[floaters]] - centers[floaters]
+            vnorm = np.linalg.norm(vec, axis=1, keepdims=True) + 1e-9
+            centers[floaters] += (vec / vnorm) * np.minimum(nn_gap[floaters, None], 1.8)
+
+    d1 = np.full((nz, ny, nx), 1e6, dtype=np.float32)
+    d2 = np.full((nz, ny, nx), 1e6, dtype=np.float32)
+    z_squash = 1.0 + 0.16 * min(max(float(calender_strain), 0.0), 0.45)
+
+    for p_idx in range(n_part):
+        cz, cy, cx = (float(centers[p_idx, 0]), float(centers[p_idx, 1]), float(centers[p_idx, 2]))
+        rp = float(radii[p_idx])
+        pad = int(math.ceil(rp * 1.45 + 3.0))
+        z0, z1 = max(0, int(math.floor(cz)) - pad), min(nz, int(math.ceil(cz)) + pad + 1)
+        y0, y1 = max(0, int(math.floor(cy)) - pad), min(ny, int(math.ceil(cy)) + pad + 1)
+        x0, x1 = max(0, int(math.floor(cx)) - pad), min(nx, int(math.ceil(cx)) + pad + 1)
+        if z0 >= z1 or y0 >= y1 or x0 >= x1:
+            continue
+        zz, yy, xx = np.ogrid[z0:z1, y0:y1, x0:x1]
+        sdf_p = (
+            np.sqrt(((zz - cz) * z_squash) ** 2 + (yy - cy) ** 2 + (xx - cx) ** 2).astype(np.float32)
+            - np.float32(rp)
+        )
+        sub1 = d1[z0:z1, y0:y1, x0:x1]
+        sub2 = d2[z0:z1, y0:y1, x0:x1]
+        closer = sdf_p < sub1
+        second = (~closer) & (sdf_p < sub2)
+        sub2[closer] = sub1[closer]
+        sub1[closer] = sdf_p[closer]
+        sub2[second] = sdf_p[second]
+
+    # Exact quantile calibration of active phase so achieved volume fraction matches active_target
+    active_thresh = float(np.quantile(d1.ravel(), active_target))
+    vol = np.where(d1 <= active_thresh, 1, 0).astype(np.int32)
+
+    if cbd_target > 1e-4:
+        pore_mask = vol == 0
+        pore_count = int(np.count_nonzero(pore_mask))
+        if pore_count > 0:
+            # Capillary throat meniscus field: lowest in narrow necks between two active particles
+            meniscus = (d1 - active_thresh) + 0.65 * np.maximum(0.0, d2 - active_thresh)
+            near_active = (d1 - active_thresh) <= max(2.2, 0.55 * r_med)
+            cand_mask = pore_mask & near_active
+            cand_count = int(np.count_nonzero(cand_mask))
+            desired_cbd = min(cand_count, int(round(cbd_target * domain_vol)))
+            if desired_cbd > 0 and cand_count > 0:
+                q_cbd = min(1.0, float(desired_cbd) / float(cand_count))
+                cbd_thr = float(np.quantile(meniscus[cand_mask], q_cbd))
+                vol[cand_mask & (meniscus <= cbd_thr)] = 2
 
     return np.ascontiguousarray(vol, dtype=np.int32)
 
@@ -362,25 +487,24 @@ def load_or_generate_microstructure(
         return vol, "synthetic", "int32 synthetic Boolean sphere pack", arr.shape
 
     if kind == "multiphase_electrode":
-        pore_f = max(0.08, min(0.85, float(spec.porosity)))
+        pore_f = max(0.12, min(0.80, float(spec.porosity)))
         rem = 1.0 - pore_f
-        binder_share = min(float(spec.binder_fraction), rem * 0.45)
-        active_share = max(0.05, rem - binder_share)
-        arr = oi.synthetic.multiphase_electrode(
+        binder_share = min(float(spec.binder_fraction), rem * 0.42)
+        arr = generate_calendered_cathode(
             shape=spec.shape,
-            pore_fraction=pore_f,
-            active_fraction=active_share,
+            porosity=pore_f,
             binder_fraction=binder_share,
-            blobiness=spec.blobiness,
+            median_radius_vox=max(2.6, float(spec.sphere_radius_vox)),
+            calender_strain=max(0.0, float(spec.compression_strain)),
             seed=spec.seed,
         )
         vol = Volume.from_array(
             np.ascontiguousarray(arr, dtype=np.int32),
             voxel_size_um=spec.voxel_size_um,
             label_names={0: "pore_electrolyte", 1: "active_material", 2: "carbon_binder_domain"},
-            provenance={"generator": "openimpala.synthetic.multiphase_electrode", "seed": spec.seed},
+            provenance={"generator": "generate_calendered_cathode", "seed": spec.seed},
         )
-        return vol, "synthetic", "int32 synthetic 3-phase battery cathode", arr.shape
+        return vol, "synthetic", "int32 calendered polydisperse 3-phase cathode", arr.shape
 
     if kind == "benchmark_dataset":
         ds_name = spec.dataset_name or "two_phase_cubic"
