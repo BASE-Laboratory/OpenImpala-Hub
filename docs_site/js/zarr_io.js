@@ -13,12 +13,14 @@ export const XCT_DATASETS = {
     key: "dls_i12_451",
     label: "DLS I12 Carbon Felt · 451 kPa (1.30 µm/px)",
     shortLabel: "DLS I12 Carbon Felt (451 kPa)",
-    beamline: "Diamond Light Source I12 · Compressed PAN carbon felt (192 × 192 × 128 px, Z-destriped)",
+    beamline: "Diamond Light Source I12 · Compressed PAN carbon felt (192 × 192 × 128 px, 3D Paganin phase-retrieved)",
     voxUm: 1.30,
     shape: [128, 192, 192],
     chunks: [16, 192, 192],
     defaultRoiMode: "full2x",
-    defaultSegMode: "phase_contrast",
+    defaultSegMode: "curated_3d",
+    curatedSegLabel: "3D Paganin phase retrieval",
+    displayThresholds: [134],
     globalThresholdHint: 128,
     haloOffset: 14,
     maxHoleArea: 8,
@@ -39,7 +41,9 @@ export const XCT_DATASETS = {
     shape: [96, 176, 192],
     chunks: [16, 176, 192],
     defaultRoiMode: "full2x",
-    defaultSegMode: "multi_otsu_3phase",
+    defaultSegMode: "curated_3d",
+    curatedSegLabel: "3D-TV Multi-Otsu [109, 158]",
+    displayThresholds: [109, 158],
     multiThresholdsHint: [109, 155],
     globalThresholdHint: 129,
     haloOffset: 0,
@@ -61,7 +65,9 @@ export const XCT_DATASETS = {
     shape: [40, 256, 256],
     chunks: [10, 256, 256],
     defaultRoiMode: "full2x",
-    defaultSegMode: "phase_contrast",
+    defaultSegMode: "curated_3d",
+    curatedSegLabel: "3D Paganin phase retrieval",
+    displayThresholds: [77],
     globalThresholdHint: 85,
     haloOffset: 8,
     maxHoleArea: 8,
@@ -83,7 +89,9 @@ export const XCT_DATASETS = {
     chunks: [8, 400, 400],
     defaultRoiMode: "full2x",
     defaultRoiCenter: [200, 195],
-    defaultSegMode: "global_otsu",
+    defaultSegMode: "curated_3d",
+    curatedSegLabel: "3D-TV Otsu (T = 110)",
+    displayThresholds: [110],
     globalThresholdHint: 108,
     haloOffset: 0,
     maxHoleArea: 12,
@@ -104,7 +112,9 @@ export const XCT_DATASETS = {
     shape: [100, 100, 100],
     chunks: [25, 100, 100],
     defaultRoiMode: "64",
-    defaultSegMode: "global_otsu",
+    defaultSegMode: "curated_3d",
+    curatedSegLabel: "Exact binary reference",
+    displayThresholds: [125],
     globalThresholdHint: 125,
     haloOffset: 0,
     maxHoleArea: 0,
@@ -120,7 +130,7 @@ export const XCT_DATASETS = {
 
 const chunkCache = new Map();
 const globalThreshCache = new Map();
-const ZARR_ASSET_VER = "0.6.4";
+const ZARR_ASSET_VER = "0.6.5";
 
 export async function inflateZlibBytes(u8) {
   for (const fmt of ["deflate", "deflate-raw"]) {
@@ -139,8 +149,9 @@ export async function inflateZlibBytes(u8) {
   throw new Error("Browser DecompressionStream failed to inflate OME-Zarr zlib chunk.");
 }
 
-export async function fetchZarrChunk(storePath, iz, iy = 0, ix = 0) {
-  const url = `${storePath}/0/${iz}/${iy}/${ix}?v=${ZARR_ASSET_VER}`;
+export async function fetchZarrChunk(storePath, iz, iy = 0, ix = 0, subGroup = "") {
+  const prefix = subGroup ? `${storePath}/${subGroup}` : storePath;
+  const url = `${prefix}/0/${iz}/${iy}/${ix}?v=${ZARR_ASSET_VER}`;
   if (chunkCache.has(url)) {
     return { buf: chunkCache.get(url), url, cached: true, kb: 0 };
   }
@@ -159,17 +170,25 @@ export async function fetchXctSlice(dsKey, zIdx) {
   const zClamped = Math.max(0, Math.min(nz - 1, zIdx | 0));
   const iz = Math.floor(zClamped / cz);
   const localZ = zClamped - iz * cz;
-  const { buf, url, cached, kb } = await fetchZarrChunk(ds.store, iz, 0, 0);
+  const [imgRes, lblRes] = await Promise.all([
+    fetchZarrChunk(ds.store, iz, 0, 0),
+    fetchZarrChunk(ds.store, iz, 0, 0, "labels/phase").catch(() => null)
+  ]);
+  const { buf, url, cached, kb } = imgRes;
   const offset = localZ * cy * cx;
   const slice = new Uint8Array(ny * nx);
+  const labelSlice = lblRes ? new Uint8Array(ny * nx) : null;
   for (let r = 0; r < ny; r++) {
     slice.set(buf.subarray(offset + r * cx, offset + r * cx + nx), r * nx);
+    if (labelSlice) {
+      labelSlice.set(lblRes.buf.subarray(offset + r * cx, offset + r * cx + nx), r * nx);
+    }
   }
   if (!globalThreshCache.has(ds.key)) {
     globalThreshCache.set(ds.key, ds.globalThresholdHint || computeOtsuThresholdU8(slice));
   }
-  const telemetry = `OME-Zarr v0.4 · ${url} (${cached ? "cached" : kb.toFixed(1) + " KB"} -> ${(slice.byteLength / 1024).toFixed(0)} KB) · ${nx}×${ny} px @ ${ds.voxUm} µm/px`;
-  return { slice, ny, nx, zIdx: zClamped, ds, telemetry };
+  const telemetry = `OME-Zarr v0.4 · ${url} + labels/phase (${cached ? "cached" : kb.toFixed(1) + " KB"}) · ${nx}×${ny} px @ ${ds.voxUm} µm/px`;
+  return { slice, labelSlice, ny, nx, zIdx: zClamped, ds, telemetry };
 }
 
 export function computeOtsuThresholdU8(u8) {
@@ -486,24 +505,33 @@ export function denoise3x3x3U8(src, nz, ny, nx) {
 export function segmentSlicePreview2D(sliceU8, ny, nx, ds, {
   segMode = "auto",
   manualThresh = 128,
-  invertPhase = false
+  invertPhase = false,
+  labelSliceU8 = null
 } = {}) {
   const mode = resolveEffectiveSegMode(ds, segMode);
-  const isBinaryRef = ds?.key === "oi_ceramic_100";
-  const sm = isBinaryRef ? sliceU8 : smoothBinomial2D(sliceU8, ny, nx);
   const n = ny * nx;
   const phase2d = new Uint8Array(n);
   let thresholds = [];
   let segLabel = "";
 
-  if (mode === "multi_otsu_3phase") {
-    const [t1, t2] = ds?.multiThresholdsHint || computeMultiOtsuThresholdsU8(sm);
-    thresholds = [t1, t2];
+  if (mode === "curated_3d" && labelSliceU8 && labelSliceU8.length === n) {
+    thresholds = ds?.displayThresholds ? [...ds.displayThresholds] : [];
     for (let i = 0; i < n; i++) {
-      const v = invertPhase ? (255 - sm[i]) : sm[i];
-      phase2d[i] = v > t2 ? 1 : (v > t1 ? 2 : 0);
+      const p = labelSliceU8[i];
+      phase2d[i] = invertPhase ? (p === 0 ? 1 : 0) : p;
     }
-    segLabel = `3-Phase Multi-Otsu [${t1}, ${t2}]`;
+    segLabel = ds?.curatedSegLabel || "3D OME-Zarr labels/phase";
+  } else {
+    const isBinaryRef = ds?.key === "oi_ceramic_100";
+    const sm = isBinaryRef ? sliceU8 : smoothBinomial2D(sliceU8, ny, nx);
+    if (mode === "multi_otsu_3phase") {
+      const [t1, t2] = ds?.multiThresholdsHint || computeMultiOtsuThresholdsU8(sm);
+      thresholds = [t1, t2];
+      for (let i = 0; i < n; i++) {
+        const v = invertPhase ? (255 - sm[i]) : sm[i];
+        phase2d[i] = v > t2 ? 1 : (v > t1 ? 2 : 0);
+      }
+      segLabel = `3-Phase Multi-Otsu [${t1}, ${t2}]`;
   } else if (mode === "phase_contrast") {
     const baseOtsu = ds?.globalThresholdHint || globalThreshCache.get(ds?.key) || computeOtsuThresholdU8(sm);
     const thr = Math.min(245, baseOtsu + (ds?.haloOffset || 0));
@@ -536,7 +564,8 @@ export function segmentSlicePreview2D(sliceU8, ny, nx, ds, {
       fillSmallBrightCores2D(phase2d, sm, ny, nx, ds.maxHoleArea, Math.max(10, thr - 15));
       removeSmallIslands2D(phase2d, ny, nx, 6);
     }
-    segLabel = `Global Otsu + despeckle (T = ${thr})`;
+      segLabel = `Global Otsu + despeckle (T = ${thr})`;
+    }
   }
 
   let poreCnt = 0, bndCnt = 0, solCnt = 0;
@@ -753,12 +782,20 @@ export async function extractXctRoiPhaseVolume(dsKey, {
     : resolveXctRoiWindow(ds, { cx, cy, cz, roiMode: String(Math.min(sideXY, sideZ)) });
   const { x0, y0, z0, wx, wy, wz, poolStride } = win;
 
+  const effSegMode = resolveEffectiveSegMode(ds, segMode);
+  const wantCuratedLabels = effSegMode === "curated_3d";
+
   const rawRoi = new Uint8Array(wz * wy * wx);
+  let curatedPhase1x = wantCuratedLabels ? new Uint8Array(wz * wy * wx) : null;
   const izStart = Math.floor(z0 / chunkZ);
   const izEnd = Math.floor((z0 + wz - 1) / chunkZ);
 
   for (let iz = izStart; iz <= izEnd; iz++) {
-    const { buf } = await fetchZarrChunk(ds.store, iz, 0, 0);
+    const [imgChunk, lblChunk] = await Promise.all([
+      fetchZarrChunk(ds.store, iz, 0, 0),
+      wantCuratedLabels ? fetchZarrChunk(ds.store, iz, 0, 0, "labels/phase").catch(() => null) : Promise.resolve(null)
+    ]);
+    if (wantCuratedLabels && !lblChunk) curatedPhase1x = null;
     const zChunkBase = iz * chunkZ;
     const zBeg = Math.max(z0, zChunkBase);
     const zFin = Math.min(z0 + wz, zChunkBase + chunkZ);
@@ -767,7 +804,11 @@ export async function extractXctRoiPhaseVolume(dsKey, {
       const dstZ = z - z0;
       for (let r = 0; r < wy; r++) {
         const srcOff = lz * chunkY * chunkX + (y0 + r) * chunkX + x0;
-        rawRoi.set(buf.subarray(srcOff, srcOff + wx), dstZ * wy * wx + r * wx);
+        const dstOff = dstZ * wy * wx + r * wx;
+        rawRoi.set(imgChunk.buf.subarray(srcOff, srcOff + wx), dstOff);
+        if (curatedPhase1x && lblChunk) {
+          curatedPhase1x.set(lblChunk.buf.subarray(srcOff, srcOff + wx), dstOff);
+        }
       }
     }
   }
@@ -776,14 +817,33 @@ export async function extractXctRoiPhaseVolume(dsKey, {
     globalThreshCache.set(ds.key, ds.globalThresholdHint || computeOtsuThresholdU8(rawRoi));
   }
 
-  // Segment FIRST at 1x native scan resolution so thin inter-fibre/inter-particle gaps are never blurred,
-  // then majority-downsample the crisp phase mask alongside the greyscale volume!
-  const seg1x = segmentVolume3D(rawRoi, wz, wy, wx, ds, {
-    segMode,
-    manualThresh: segMode === "manual" ? manualThresh : null,
-    invertPhase
-  });
-  const pooledPhase = poolPhaseMajority3D(seg1x.phase, wz, wy, wx, poolStride);
+  let phase1x, thresholdUsed, segModeUsed, segLabel;
+  if (curatedPhase1x) {
+    if (invertPhase) {
+      for (let i = 0; i < curatedPhase1x.length; i++) {
+        curatedPhase1x[i] = curatedPhase1x[i] === 0 ? 1 : 0;
+      }
+    }
+    phase1x = curatedPhase1x;
+    thresholdUsed = ds.displayThresholds || [];
+    segModeUsed = "curated_3d";
+    segLabel = ds.curatedSegLabel || "3D OME-Zarr labels/phase";
+  } else {
+    const fallbackMode = effSegMode === "curated_3d"
+      ? (ds.materialClass === "cathode" ? "multi_otsu_3phase" : "phase_contrast")
+      : effSegMode;
+    const seg1x = segmentVolume3D(rawRoi, wz, wy, wx, ds, {
+      segMode: fallbackMode,
+      manualThresh: fallbackMode === "manual" ? manualThresh : null,
+      invertPhase
+    });
+    phase1x = seg1x.phase;
+    thresholdUsed = seg1x.thresholdUsed;
+    segModeUsed = seg1x.mode;
+    segLabel = seg1x.segLabel;
+  }
+
+  const pooledPhase = poolPhaseMajority3D(phase1x, wz, wy, wx, poolStride);
   const pooledRaw = poolGreyscaleBlockMean(rawRoi, wz, wy, wx, poolStride);
 
   return {
@@ -795,9 +855,9 @@ export async function extractXctRoiPhaseVolume(dsKey, {
     voxUm: ds.voxUm * poolStride,
     poolStride,
     bounds: { z0, z1: z0 + wz, y0, y1: y0 + wy, x0, x1: x0 + wx },
-    thresholdUsed: seg1x.thresholdUsed,
-    segModeUsed: seg1x.mode,
-    segLabel: seg1x.segLabel,
+    thresholdUsed,
+    segModeUsed,
+    segLabel,
     ds
   };
 }

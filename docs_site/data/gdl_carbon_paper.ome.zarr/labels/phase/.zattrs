@@ -1,0 +1,153 @@
+{
+    "basecoat_axes_by_level": {
+        "0": [
+            {
+                "kind": "space",
+                "name": "z",
+                "offset": 0.0,
+                "scale": 2.25,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "y",
+                "offset": 0.0,
+                "scale": 2.25,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "x",
+                "offset": 0.0,
+                "scale": 2.25,
+                "unit": "um"
+            }
+        ],
+        "1": [
+            {
+                "kind": "space",
+                "name": "z",
+                "offset": 1.125,
+                "scale": 4.5,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "y",
+                "offset": 1.125,
+                "scale": 4.5,
+                "unit": "um"
+            },
+            {
+                "kind": "space",
+                "name": "x",
+                "offset": 1.125,
+                "scale": 4.5,
+                "unit": "um"
+            }
+        ]
+    },
+    "basecoat_centering": "cell",
+    "basecoat_provenance": {
+        "basecoat_version": "0.3.0",
+        "git_sha": "770688c462e1",
+        "segmentation": "3d_paganin_phase_retrieval_alpha2p2+otsu",
+        "written_at_utc": "2026-12-02T21:21:03.876233+00:00"
+    },
+    "image-label": {
+        "colors": [
+            {
+                "label-value": 0,
+                "rgba": [
+                    0,
+                    0,
+                    0,
+                    0
+                ]
+            },
+            {
+                "label-value": 1,
+                "rgba": [
+                    230,
+                    159,
+                    0,
+                    255
+                ]
+            }
+        ],
+        "properties": [
+            {
+                "label-value": 0,
+                "name": "pore"
+            },
+            {
+                "label-value": 1,
+                "name": "carbon_fiber"
+            }
+        ],
+        "source": {
+            "image": "../../"
+        },
+        "version": "0.4"
+    },
+    "multiscales": [
+        {
+            "axes": [
+                {
+                    "name": "z",
+                    "type": "space",
+                    "unit": "micrometer"
+                },
+                {
+                    "name": "y",
+                    "type": "space",
+                    "unit": "micrometer"
+                },
+                {
+                    "name": "x",
+                    "type": "space",
+                    "unit": "micrometer"
+                }
+            ],
+            "datasets": [
+                {
+                    "coordinateTransformations": [
+                        {
+                            "scale": [
+                                2.25,
+                                2.25,
+                                2.25
+                            ],
+                            "type": "scale"
+                        }
+                    ],
+                    "path": "0"
+                },
+                {
+                    "coordinateTransformations": [
+                        {
+                            "scale": [
+                                4.5,
+                                4.5,
+                                4.5
+                            ],
+                            "type": "scale"
+                        },
+                        {
+                            "translation": [
+                                1.125,
+                                1.125,
+                                1.125
+                            ],
+                            "type": "translation"
+                        }
+                    ],
+                    "path": "1"
+                }
+            ],
+            "name": "phase",
+            "type": "block_mode",
+            "version": "0.4"
+        }
+    ]
+}

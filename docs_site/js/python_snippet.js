@@ -31,16 +31,20 @@ export function buildPythonReproduceScript(run) {
         dls_i13_zn13x: "docs_site/data/dls_i13_zn13x_capillary.ome.zarr"
       };
       const storeRel = storeMap[run.xctKey] || "docs_site/data/dls_i12_451kpa.ome.zarr";
+      const labelDict = run.materialClass === "cathode"
+        ? `{0: "pore", 1: "active", 2: "binder"}`
+        : `{0: "pore", 1: "solid"}`;
       loadBlock = [
-        `# 1. Load active ${nx}x${ny}x${nz} XCT subvolume (click 'Download 3D volume (.npy)' in the Hub modal,`,
-        `#    or pass any full-resolution .tif / .h5 / .ome.zarr stack via oi.read_image("scan.tif", threshold="otsu"))`,
+        `# 1. Load active ${nx}x${ny}x${nz} XCT subvolume (click 'Download current 3D volume (.npy)' in the Hub modal,`,
+        `#    or stream canonical OME-Zarr v0.4 labels/phase directly via basecoat.read_ome_zarr(..., label="phase"))`,
         `npy_path = Path("openimpala_subvolume.npy")`,
         `zarr_path = Path("${storeRel}")`,
         `if npy_path.is_file():`,
         `    phase_arr = np.load(npy_path).astype(np.int32)`,
+        `elif (zarr_path / "labels" / "phase").exists():`,
+        `    phase_arr = np.asarray(bc.read_ome_zarr(zarr_path, label="phase").data)[${b.z0}:${b.z1}, ${b.y0}:${b.y1}, ${b.x0}:${b.x1}].astype(np.int32)`,
         `elif zarr_path.exists():`,
         `    raw = np.asarray(bc.read_ome_zarr(zarr_path).data)[${b.z0}:${b.z1}, ${b.y0}:${b.y1}, ${b.x0}:${b.x1}]`,
-        `    # Otsu threshold on active greyscale subvolume (bright = solid phase 1, dark = pore phase 0)`,
         `    hist = np.bincount(raw.ravel(), minlength=256).astype(np.float64)`,
         `    w0 = np.cumsum(hist); w1 = w0[-1] - w0`,
         `    mu0 = np.cumsum(hist * np.arange(256)) / np.maximum(w0, 1.0)`,
@@ -50,8 +54,8 @@ export function buildPythonReproduceScript(run) {
         `else:`,
         `    # Standalone fallback when running outside the repo without downloading openimpala_subvolume.npy`,
         `    sample = oi.datasets.fetch_example("two_phase_stack")[:${nz}, :${ny}, :${nx}]`,
-        `    phase_arr = np.where(sample > 0, 0, 1).astype(np.int32)`,
-        `vol = bc.Volume.from_array(phase_arr, voxel_size_um=${voxUm}, label_names={0: "pore", 1: "solid"})`
+        `    phase_arr = np.where(sample > 0, 1, 0).astype(np.int32)`,
+        `vol = bc.Volume.from_array(phase_arr, voxel_size_um=${voxUm}, label_names=${labelDict})`
       ].join("\n");
     }
   } else if (run.genKind === "cathode") {

@@ -305,7 +305,7 @@
     <aside>
       <div class="sec-heading">
         <span>Sample &amp; Physics</span>
-        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.6.4 · OpenImpala 5.2.0</span>
+        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.6.5 · OpenImpala 5.2.0</span>
       </div>
       <div class="source-bar" id="source-bar">
         <button class="source-btn active" data-src="generate" type="button">Generate 3D</button>
@@ -401,7 +401,7 @@
             <option value="oi_ceramic_100">OpenImpala 2-Phase Benchmark (100³, binary ref)</option>
           </select>
         </div>
-        <div class="scale-note" id="xray-beamline-note">Diamond Light Source I12 · Compressed PAN carbon felt (192 × 192 × 128 px, Z-destriped)</div>
+        <div class="scale-note" id="xray-beamline-note">Diamond Light Source I12 · Compressed PAN carbon felt (192 × 192 × 128 px, 3D Paganin phase-retrieved)</div>
 
         <div class="field">
           <div class="field-head"><span>XY slice Z index</span><span class="readout" id="val-xray-z">64 / 127</span></div>
@@ -409,9 +409,9 @@
         </div>
 
         <div class="field">
-          <div class="field-head"><span>Segmentation model</span><span class="readout" id="val-xray-seg-thr">Auto</span></div>
+          <div class="field-head"><span>Segmentation model</span><span class="readout" id="val-xray-seg-thr">3D (T≈136)</span></div>
           <select id="xray-seg-mode">
-            <option value="auto">Auto (dataset-tuned)</option>
+            <option value="auto">Auto (3D OME-Zarr labels/phase)</option>
             <option value="phase_contrast">Halo-suppressed Otsu (fibres)</option>
             <option value="multi_otsu_3phase">3-phase Multi-Otsu (pore / binder / active)</option>
             <option value="global_otsu">Global Otsu + despeckle (2-phase)</option>
@@ -564,7 +564,7 @@
             <div class="chart-box"><canvas id="right-xray-canvas" height="178"></canvas></div>
           </div>
 
-          <div class="sec-heading"><span>3D transport properties</span></div>
+          <div class="sec-heading"><span id="right-transport-heading">3D transport properties</span></div>
           <table class="results-table" id="results-table"></table>
 
           <div id="mechanics-box">
@@ -572,8 +572,10 @@
             <table class="results-table" id="mechanics-table"></table>
           </div>
 
-          <div class="sec-heading"><span id="right-analytic-heading">Flow-cell performance (VRFB)</span></div>
-          <table class="results-table" id="analytic-table"></table>
+          <div id="right-analytic-wrap">
+            <div class="sec-heading"><span id="right-analytic-heading">Flow-cell performance (VRFB)</span></div>
+            <table class="results-table" id="analytic-table"></table>
+          </div>
 
           <div id="right-sim-box">
             <div class="field-head" style="margin-bottom:5px;"><span id="right-dis-title">VRFB polarization curve (1.6 M V)</span></div>
@@ -774,6 +776,6 @@
   </div>
 </div>
 
-<script type="module" src="./js/app.js?v=0.6.4"></script>
+<script type="module" src="./js/app.js?v=0.6.5"></script>
 </body>
 </html>

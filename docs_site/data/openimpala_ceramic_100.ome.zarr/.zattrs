@@ -52,10 +52,11 @@
         "basecoat_version": "0.3.0",
         "data_origin": "benchmark_reference",
         "dataset": "openimpala.datasets.two_phase_stack",
-        "git_sha": "b01f9ac39484",
+        "git_sha": "770688c462e1",
         "porosity": 0.6017,
+        "segmentation": "exact_ground_truth_binary",
         "source_file": "SampleData_2Phase_stack_3d_1bit.tif",
-        "written_at_utc": "2026-12-02T15:59:26.092036+00:00"
+        "written_at_utc": "2026-12-02T21:20:50.347543+00:00"
     },
     "multiscales": [
         {
