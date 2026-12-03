@@ -269,10 +269,10 @@ def build_hub_layout(registry: RunRegistry) -> html.Div:
                     html.Span(
                         [
                             html.Strong("OpenImpala"),
-                            " simulates steady-state 3D ion diffusion, pathway tortuosity (τ), and battery fast-charge limits directly inside X-ray tomograms of porous electrodes. ",
+                            " simulates steady-state 3D ion diffusion, tortuosity factor (τ), and battery fast-charge limits directly inside X-ray tomograms of porous electrodes. ",
                             "Pre-loaded below is real Diamond Light Source I12 carbon felt (Z = top ion inlet → bottom outlet); switch to ",
                             html.Strong("X-ray Scans"),
-                            " for raw 1.6 µm stacks or start with the guided checks.",
+                            " for raw 1.30 µm/px stacks or start with the guided checks.",
                         ]
                     ),
                     html.Button(
@@ -1327,7 +1327,7 @@ def build_hub_layout(registry: RunRegistry) -> html.Div:
                                         ],
                                     ),
                                     html.P(
-                                        "New to 3D battery microstructure modelling? Work through the four short exercises below. Each exercise runs a live 3D simulation so you can verify how pore space, pathway tortuosity, and compression shape battery performance.",
+                                        "New to 3D battery microstructure modelling? Work through the four short exercises below. Each exercise runs a live 3D simulation so you can verify how pore space, tortuosity factor, and compression shape battery performance.",
                                         style={"maxWidth": "760px", "marginBottom": "16px"},
                                     ),
                                     html.Div(

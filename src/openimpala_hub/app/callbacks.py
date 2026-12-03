@@ -310,7 +310,7 @@ def evaluate_teaching_lab_progress(history: list[dict[str, Any]] | None) -> list
                 if cube_run
                 else None
             ),
-            "description": "Run an unobstructed open cube (100% pore space) and confirm pathway tortuosity equals 1.000 along every axis.",
+            "description": "Run an unobstructed open cube (100% pore space) and confirm tortuosity factor equals 1.000 along every axis.",
         },
         {
             "step": "Exercise 2",
@@ -926,7 +926,7 @@ def register_callbacks(app: Dash, registry: RunRegistry) -> None:
         want_homog = "homog" in opts
         want_rev = "rev" in opts
         side = max(16, min(96, int(grid_side or 48)))
-        v_um = max(0.05, float(voxel_um or 1.6))
+        v_um = max(0.05, float(voxel_um or 1.30))
         seed = int(seed_val or 42)
         if trig == "new-seed-btn":
             seed = ((seed * 73 + 19) % 8999) + 100

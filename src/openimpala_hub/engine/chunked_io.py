@@ -670,7 +670,7 @@ def extract_native_roi_volume(
     x_range: tuple[int, int],
     y_range: tuple[int, int],
     z_range: tuple[int, int],
-    voxel_size_um: float | tuple[float, float, float] = 1.6,
+    voxel_size_um: float | tuple[float, float, float] = 1.30,
     threshold_mode: str = "midpoint",
     manual_threshold: float | None = None,
     dark_is_pore: bool = True,

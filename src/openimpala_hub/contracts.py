@@ -54,7 +54,7 @@ class MicrostructureSpec:
     source_kind: SourceKind = "carbon_felt"
     label: str = "Anisotropic Carbon Felt (150 kPa)"
     shape: tuple[int, int, int] = (64, 64, 64)
-    voxel_size_um: tuple[float, float, float] | None = (1.6, 1.6, 1.6)
+    voxel_size_um: tuple[float, float, float] | None = (1.30, 1.30, 1.30)
     seed: int = 42
     porosity: float = 0.74
     compression_strain: float = 0.18

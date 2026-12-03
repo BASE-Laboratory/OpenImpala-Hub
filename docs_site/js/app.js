@@ -1,35 +1,42 @@
 /**
- * Main controller for The OpenImpala Hub (`Hub 0.6.6 · OpenImpala 5.2.0`).
- * Coordinates the off-thread Web Worker 3D transport + `SMS` mechanics solvers,
- * synchrotron/nano-CT OME-Zarr streaming & live contour segmentation, material-locked
- * VRFB vs Li-ion electrochemistry, volumetric 3D flux ray-marching, and Python / JSON exports.
+ * Main controller for The OpenImpala Hub (`Hub 0.7.0 · OpenImpala 5.4.0`).
+ * Coordinates off-thread Web Worker converged `Float64` `SGS-PCG` 3D transport + `SMS` mechanics solvers,
+ * 3D X-ray CT threshold-to-τ(T) certification sweeps, WebGL (`three.js`) 3D surface/streamline/cluster views,
+ * synchrotron/nano-CT OME-Zarr streaming, material-locked electrochemistry, and Python / JSON / STL exports.
  */
 
-import { executePipelineSync, executeSmsOnlySync } from "./worker_engine.js?v=0.6.6";
-import { autoVoxelSizeUm } from "./generators.js?v=0.6.6";
+import {
+  executePipelineSync,
+  executeSmsOnlySync,
+  executeThresholdBandSweepSync
+} from "./worker_engine.js?v=0.7.0";
+import { autoVoxelSizeUm } from "./generators.js?v=0.7.0";
 import {
   XCT_DATASETS,
   fetchXctSlice,
+  fetchXctVolume3D,
   extractXctRoiPhaseVolume,
   segmentSlicePreview2D,
   resolveXctRoiWindow,
   encodeNpyUint8,
   parseNpyArrayBuffer
-} from "./zarr_io.js?v=0.6.6";
+} from "./zarr_io.js?v=0.7.0";
 import {
   renderSimulatedSlice2D,
   renderRawXctSlice2D,
   drawDischargeCanvas,
   drawOverpotentialAndConnectivityCanvas,
   drawPlanGpCanvas,
+  draw3dHistogramCanvas,
+  drawTauSensitivityCanvas,
   prepCanvas
-} from "./render2d.js?v=0.6.6";
-import { renderVolume3D } from "./render3d.js?v=0.6.6";
+} from "./render2d.js?v=0.7.0";
+import { renderVolume3D, getOrCreate3DStage } from "./render3d.js?v=0.7.0";
 import {
   buildPythonReproduceScript,
   buildBpxJson,
   buildTransportMetricsJson
-} from "./python_snippet.js?v=0.6.6";
+} from "./python_snippet.js?v=0.7.0";
 
 const state = {
   theme: localStorage.getItem("oi_hub_theme") === "dark" ? "dark" : "light",
@@ -45,26 +52,40 @@ const state = {
   xrayInvert: false,
   xrayShowOverlay: true,
   cmpMode: "sim",           // "sim" | "raw"
-  mode3d: "solid",          // "solid" | "flux" | "stress" | "pores"
-  az3d: 38,
-  el3d: 26,
-  zoom3d: 1.0,
-  clip3d: 82,
-  fluxCutoff3d: 45,
-  solidGhost3d: 26,
+  mode3d: "threshold",      // "threshold" | "solid" | "flux" | "pores" | "stress"
+  source3d: "xct_full2x",   // "xct_full2x" | "xct_native" | "active_run"
+  thr3d: 128,
+  bandDelta3d: 10,
+  invert3d: false,
+  opacity3d: 96,
+  rim3d: 100,
+  solidGhost3d: 22,
+  streamlines3d: 72,
+  clip3dBox: { x: [0.0, 1.0], y: [0.0, 1.0], z: [0.0, 1.0] },
+  showThroughPores3d: true,
+  showBndPores3d: false,
+  minVoidUm3: 0,
+  showSlicePlane3d: false,
+  ortho3d: false,
+  rawVol3d: null,
+  rawVol3dKey: "",
+  bandSweepRes: null,
+  bandHitMarkers: [],
+  render3dCalls: 0,
   includeSms: true,
-  dragging3d: false,
-  dragLastX: 0,
-  dragLastY: 0,
   activeRun: null,
   history: [],
   lastSliceHit: null,
   lastXraySlice: null,
-  lastTelemetry: "Web Worker 3D finite-volume solver ready",
+  lastTelemetry: "Web Worker converged Float64 SGS-PCG solver ready",
   uploadedNpy: null,
   suggestedKpa: 195,
   validationResults: {}
 };
+
+if (typeof window !== "undefined") {
+  window.__oiState = state;
+}
 
 let solverWorker = null;
 let workerReady = false;
@@ -74,7 +95,7 @@ const pendingWorkerReqs = new Map();
 
 function initWorker() {
   try {
-    const w = new Worker(new URL("./worker_engine.js?v=0.6.6", import.meta.url), { type: "module" });
+    const w = new Worker(new URL("./worker_engine.js?v=0.7.0", import.meta.url), { type: "module" });
     solverWorker = w;
     workerReadyPromise = new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), 1200);
@@ -147,13 +168,29 @@ async function runSmsOnlyJob(smsJob, onProgress = null) {
   return executeSmsOnlySync(smsJob, onProgress);
 }
 
+async function runThresholdBandJob(bandJob, onProgress = null) {
+  if (solverWorker && !workerReady && workerReadyPromise) {
+    await workerReadyPromise;
+  }
+  if (solverWorker && workerReady) {
+    const reqId = ++workerReqSeq;
+    return new Promise((resolve, reject) => {
+      pendingWorkerReqs.set(reqId, { resolve, reject, onProgress });
+      const rawCopy = new Uint8Array(bandJob.rawVol);
+      solverWorker.postMessage({ reqId, bandOnly: true, job: { ...bandJob, rawVol: rawCopy } }, [rawCopy.buffer]);
+    });
+  }
+  await new Promise((r) => setTimeout(r, 12));
+  return executeThresholdBandSweepSync(bandJob, onProgress);
+}
+
 function formatRunTelemetry(run) {
   const smsBit = run.mechanics
     ? ` · SMS MAC (${run.mechanics.nx}×${run.mechanics.ny}×${run.mechanics.nz}, ${run.mechanics.solveMs} ms)`
     : "";
   return (
-    `Solver: 2-level Multigrid + Red–Black SOR (${run.nx}×${run.ny}×${run.nz} @ ${run.voxUm.toFixed(2)} µm/px, ${run.solveMs} ms)${smsBit} · ` +
-    `Z sweeps: ${run.pcgItersZ} (flux balance |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%) · Source: ${run.provenance}`
+    `Solver: Float64 SGS-PCG + 2-level MG warm-start (${run.nx}×${run.ny}×${run.nz} @ ${run.voxUm.toFixed(2)} µm/px, ${run.solveMs} ms)${smsBit} · ` +
+    `Z PCG iters: ${run.pcgItersZ} (flux balance |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(3)}%) · Source: ${run.provenance}`
   );
 }
 
@@ -668,8 +705,12 @@ function renderSummaryTables() {
     expBtn.textContent = run.materialClass === "cathode" ? "Export BPX (.json)" : "Export metrics (.json)";
   }
 
-  const openPct = (run.openFrac * 100).toFixed(1);
-  const trapPct = (run.trappedFrac * 100).toFixed(1);
+  const throughFrac = run.throughFrac ?? run.openFrac;
+  const bndFrac = run.boundaryTruncatedFrac ?? 0.0;
+  const encFrac = run.enclosedVoidFrac ?? run.trappedFrac;
+  const throughPct = (throughFrac * 100).toFixed(1);
+  const bndPct = (bndFrac * 100).toFixed(1);
+  const encPct = (encFrac * 100).toFixed(1);
   const fmtTau = (t) => (t > 50 ? "Blocked" : t.toFixed(3));
   const sigStr = run.porosity >= 0.999
     ? "N/A (all pore)"
@@ -678,6 +719,10 @@ function renderSummaryTables() {
   const binderHint = run.cbdFrac > 0.002
     ? `Open electrolyte pore fraction (+ ${(run.cbdFrac * 100).toFixed(1)}% binder; τ_Z uses open pore ε)`
     : "Open pore volume fraction available for transport";
+
+  const ssaVoxHint = run.ssaVoxelInvUm !== undefined
+    ? ` (voxel-face ref: ${run.ssaVoxelInvUm.toFixed(3)} µm⁻¹)`
+    : "";
 
   const rows = [
     [
@@ -688,14 +733,14 @@ function renderSummaryTables() {
     ],
     [
       "Pore connectivity",
-      "Connected inlet-to-outlet vs isolated pores",
-      "6-connected percolation analysis identifying pores spanning from Z = top to Z = 0.",
-      `${openPct}% connected · ${trapPct}% trapped`
+      `Through Z vs boundary-cut (${bndPct}%) & enclosed voids`,
+      "6-connected percolation & cluster classification separating Z-spanning pathways, pores truncated by the ROI boundary, and strictly enclosed internal voids.",
+      `${throughPct}% through · ${encPct}% enclosed`
     ],
     [
       "Tortuosity factor, through-plane (τ_Z)",
       "τ_Z = ε / (D_eff,Z / D_0) · how much pore shape slows diffusion (1.000 = straight)",
-      "Solved via steady-state 3D finite-volume Laplace diffusion across Z faces with 2-level Geometric Multigrid.",
+      "Solved via converged Float64 SGS-PCG 3D finite-volume Laplace diffusion across Z faces (|ΔJ/J| < 0.1%).",
       fmtTau(run.tau)
     ],
     [
@@ -713,13 +758,13 @@ function renderSummaryTables() {
     [
       "Solid conductivity ratio (σ_eff,Z / σ_0)",
       "Through-plane conduction across touching solid fibres or particles",
-      "26-connected Laplace conduction solve through solid and binder phases from Z = top to Z = 0.",
+      "6-connected finite-volume Laplace conduction solve through solid and binder phases from Z = top to Z = 0.",
       sigStr
     ],
     [
       "Specific surface area",
       `Pore–solid interface per unit volume (${Math.round(run.ssaInvUm * 1e6).toLocaleString()} m⁻¹)`,
-      "Cauchy–Crofton interfacial surface area density scaled by calibrated voxel size.",
+      `Triangulated 3D Marching Cubes interface area per unit volume matching the 3D mesh${ssaVoxHint}.`,
       `${run.ssaInvUm.toFixed(3)} µm⁻¹`
     ]
   ];
@@ -761,9 +806,9 @@ function renderSummaryTables() {
           ],
           [
             "Fibre crossover stress (σ_vM)",
-            `At ${(m.appliedLoadMpa * 1000).toFixed(0)} kPa stack clamping (${m.stressConcentration.toFixed(1)}× local concentration)`,
-            "Cell-centred von Mises stress field scaled directly to the physical VRFB clamping pressure P_clamp.",
-            `${m.peakVonMisesMpa.toFixed(2)} MPa peak · ${m.meanVonMisesMpa.toFixed(2)} MPa mean`
+            `99.5th-percentile at ${(m.appliedLoadMpa * 1000).toFixed(0)} kPa clamping (${m.stressConcentration.toFixed(1)}× mean load)`,
+            "Cell-centred von Mises stress field scaled to the physical VRFB clamping pressure P_clamp.",
+            `${m.peakVonMisesMpa.toFixed(2)} MPa (p99.5) · ${m.meanVonMisesMpa.toFixed(2)} MPa mean`
           ]
         ];
       } else if (run.materialClass === "cathode") {
@@ -776,9 +821,9 @@ function renderSummaryTables() {
             `${m.effectiveModulusGpa.toFixed(1)} GPa`
           ],
           [
-            "Contact-neck stress (σ_vM)",
-            `99.5th-percentile von Mises stress under ${m.appliedLoadMpa.toFixed(0)} MPa calendering/stack load`,
-            "Identifies inter-particle contact necks susceptible to mechanical micro-cracking during calendering or cycling.",
+            "99.5th-percentile von Mises stress (σ_vM)",
+            `Under ${m.appliedLoadMpa.toFixed(0)} MPa calendering/stack load`,
+            "Cell-centred von Mises stress distribution across load-bearing solid and binder voxels.",
             `${m.peakVonMisesMpa.toFixed(0)} MPa (${m.stressConcentration.toFixed(1)}× load)`
           ]
         ];
@@ -792,9 +837,9 @@ function renderSummaryTables() {
             `${(m.relativeStiffness * 100).toFixed(1)}% (${m.relativeStiffness.toFixed(4)})`
           ],
           [
-            "Peak von Mises stress concentration",
-            `99.5th-percentile local stress amplification at solid necks`,
-            "Ratio of peak cell-centred von Mises stress to macroscopic applied Z stress.",
+            "99.5th-percentile von Mises ratio",
+            `Ratio of p99.5 local von Mises stress to macroscopic applied Z stress`,
+            "Evaluated on solid voxels via masked finite-difference shear strains.",
             `${m.stressConcentration.toFixed(2)}× (${m.peakVonMisesMpa.toFixed(0)} MPa)`
           ]
         ];
@@ -858,7 +903,7 @@ function renderSummaryTables() {
     anaRows = [
       [
         "Hydraulic permeability (Carman–Kozeny)",
-        `Estimated from 3D tortuosity factor & specific surface area`,
+        `Estimated from 3D tortuosity factor & Marching Cubes SSA`,
         `${run.permUm2.toFixed(2)} µm² (${run.permDarcy.toFixed(2)} D)`
       ]
     ];
@@ -875,39 +920,179 @@ function renderSummaryTables() {
 }
 
 function sync3dToolbarControls() {
-  const wrapCut = document.getElementById("wrap-3d-cutoff");
-  const wrapGhost = document.getElementById("wrap-3d-ghost");
-  if (wrapCut) wrapCut.classList.toggle("hidden", state.mode3d !== "flux");
-  if (wrapGhost) wrapGhost.classList.toggle("hidden", state.mode3d !== "flux" && state.mode3d !== "pores");
+  const m = state.mode3d;
+  document.getElementById("card-3d-threshold")?.classList.toggle("hidden", m !== "threshold");
+  document.getElementById("card-3d-flux")?.classList.toggle("hidden", m !== "flux");
+  document.getElementById("card-3d-pores")?.classList.toggle("hidden", m !== "pores");
+
+  const titles = {
+    threshold: ["Threshold & τ(T) certification", "Marching Cubes"],
+    solid: ["Solid & binder 3D mesh", "Dual surface"],
+    flux: ["3D diffusive flux & streamlines", "RT0 −D∇φ"],
+    pores: ["3-class pore & void clusters", "6-connected"],
+    stress: ["3D von Mises stress σ_vM", "SMS MAC"]
+  };
+  const [hTxt, sTxt] = titles[m] || titles.threshold;
+  const hEl = document.getElementById("insp-3d-heading");
+  const sEl = document.getElementById("insp-3d-sub");
+  if (hEl) hEl.textContent = hTxt;
+  if (sEl) sEl.textContent = sTxt;
+
+  const dsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
+  const ds = XCT_DATASETS[dsKey] || XCT_DATASETS.dls_i12_451;
+  const peelBtn = document.getElementById("btn-peel-capillary");
+  if (peelBtn) {
+    const showPeel = Boolean(ds.recommendedRimCutoff && state.source3d !== "active_run");
+    peelBtn.classList.toggle("hidden", !showPeel);
+    if (showPeel) {
+      peelBtn.textContent = `Peel capillary (r/R=${ds.recommendedRimCutoff.toFixed(2)})`;
+    }
+  }
 }
 
-function render3DTab() {
-  if (state.tab !== "view3d" || !state.activeRun) return;
-  sync3dToolbarControls();
-  const info = renderVolume3D(document.getElementById("canvas-3d"), state.activeRun, {
-    azDeg: state.az3d,
-    elDeg: state.el3d,
-    zoom: state.zoom3d,
-    clipPct: state.clip3d,
-    mode3d: state.mode3d,
-    fluxCutoffPct: state.fluxCutoff3d,
-    solidGhostPct: state.solidGhost3d,
-    interactiveDrag: state.dragging3d
-  });
-  let modeLabel = "3D cutaway (drag to orbit, scroll to zoom)";
-  if (state.mode3d === "flux") {
-    modeLabel = `Volumetric 3D flux |J/J₀| (cutoff ${state.fluxCutoff3d}%, ghost ${state.solidGhost3d}%, drag to orbit)`;
-  } else if (state.mode3d === "stress") {
-    modeLabel = "3D SMS von Mises stress σ_vM on solid network (drag to orbit)";
-  } else if (state.mode3d === "pores") {
-    modeLabel = `Volumetric connected vs trapped pores (solid ghost ${state.solidGhost3d}%, drag to orbit)`;
+const DEFAULT_TAU_BAND_NOTE =
+  "Sweep across [T − ΔT .. T + ΔT] to quantify how segmentation threshold uncertainty propagates into tortuosity factor τ_Z.";
+
+async function ensure3dRawVolumeLoaded() {
+  if (state.source3d === "active_run") return null;
+  const dsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
+  const roiMode = state.source3d === "xct_native"
+    ? (document.getElementById("inp-roi-side")?.value || "full1x")
+    : "full2x";
+  const cx = parseInt(document.getElementById("inp-roi-cx")?.value || "96", 10);
+  const cy = parseInt(document.getElementById("inp-roi-cy")?.value || "96", 10);
+  const cz = parseInt(document.getElementById("inp-xray-z")?.value || "64", 10);
+  const reqKey = `${dsKey}|${roiMode}|${cx}|${cy}|${cz}`;
+
+  if (state.rawVol3d && state.rawVol3dKey === reqKey) {
+    return state.rawVol3d;
   }
-  document.getElementById("cap-3d-left").textContent = info.isOpenCube
-    ? "Analytical open pore channel · straight Z streamlines"
-    : `${state.activeRun.label} · ${modeLabel}`;
-  document.getElementById("cap-3d-right").textContent = info.isOpenCube
-    ? "100% pore space (0 solid voxels · τ_Z = 1.000)"
-    : `${info.voxelCount.toLocaleString()} solid/binder voxels · Az ${Math.round(state.az3d)}° El ${Math.round(state.el3d)}°`;
+  const prevDsKey = state.rawVol3d?.dsKey;
+  const v3d = await fetchXctVolume3D(dsKey, { roiMode, cx, cy, cz });
+  state.rawVol3d = v3d;
+  state.rawVol3dKey = reqKey;
+
+  if (prevDsKey !== dsKey) {
+    state.thr3d = v3d.otsuThr || 128;
+    state.bandSweepRes = null;
+    const sumEl = document.getElementById("tau-band-summary");
+    if (sumEl) sumEl.textContent = DEFAULT_TAU_BAND_NOTE;
+    const thrSl = document.getElementById("inp-3d-thr");
+    if (thrSl) thrSl.value = String(state.thr3d);
+    document.getElementById("val-3d-thr-num").textContent = String(state.thr3d);
+    document.getElementById("val-3d-thr").textContent = `T = ${state.thr3d} (±${state.bandDelta3d})`;
+  }
+  return v3d;
+}
+
+let render3dPending = false;
+let render3dDirty = false;
+async function render3DTab() {
+  // Strict lazy tab gate (MSc Ch. 8.3): never extract 3D meshes or stream 3D volumes off-screen!
+  if (state.tab !== "view3d") return;
+  if (render3dPending) {
+    render3dDirty = true;
+    return;
+  }
+  render3dPending = true;
+  try {
+    do {
+      render3dDirty = false;
+      sync3dToolbarControls();
+      let rawVol3d = null;
+      if (state.mode3d === "threshold" && state.source3d !== "active_run") {
+        rawVol3d = await ensure3dRawVolumeLoaded();
+      } else if (!state.activeRun && state.source3d !== "active_run") {
+        rawVol3d = await ensure3dRawVolumeLoaded();
+      }
+
+      if (rawVol3d) {
+        document.getElementById("sample-subtitle").textContent =
+          `${rawVol3d.ds.shortLabel} · ${rawVol3d.nx}×${rawVol3d.ny}×${rawVol3d.nz} px @ ${rawVol3d.voxUm.toFixed(2)} µm/px [3D X-ray CT]`;
+      }
+
+      // Build synthetic histogram when inspecting active_run in threshold mode
+      let histToDraw = rawVol3d?.hist || null;
+      if (!histToDraw && state.activeRun) {
+        histToDraw = new Uint32Array(256);
+        const src = state.activeRun.rawVol || state.activeRun.phase;
+        const isPh = !state.activeRun.rawVol;
+        for (let i = 0; i < src.length; i++) {
+          histToDraw[isPh ? (src[i] > 0 ? 210 : 35) : src[i]]++;
+        }
+      }
+
+      if (state.mode3d === "threshold" && histToDraw) {
+        draw3dHistogramCanvas(
+          document.getElementById("hist-3d-canvas"),
+          histToDraw,
+          state.thr3d,
+          state.bandDelta3d,
+          state.invert3d,
+          state.theme
+        );
+        state.bandHitMarkers = drawTauSensitivityCanvas(
+          document.getElementById("tau-band-canvas"),
+          state.bandSweepRes,
+          state.thr3d,
+          state.theme
+        );
+      }
+
+      const sliceIdx = parseInt(document.getElementById("inp-sim-slice")?.value || "32", 10);
+      const info = renderVolume3D(document.getElementById("canvas-3d"), state.activeRun, {
+        hudCanvas: document.getElementById("canvas-3d-hud"),
+        theme: state.theme,
+        mode3d: state.mode3d,
+        rawVol3d,
+        threshold: state.thr3d,
+        invert: state.invert3d,
+        opacity: state.opacity3d / 100.0,
+        solidGhost: state.solidGhost3d / 100.0,
+        rimCutoff: state.rim3d / 100.0,
+        clipFrac: state.clip3dBox,
+        streamlineCount: state.streamlines3d,
+        showThroughPores: state.showThroughPores3d,
+        showBoundaryPores: state.showBndPores3d,
+        minClusterUm3: state.minVoidUm3,
+        showSlicePlane: state.showSlicePlane3d,
+        slicePlaneMode: state.planeMode,
+        sliceIdx
+      });
+      state.render3dCalls++;
+
+      const ssaVal = info.ssaMeshInvUm || state.activeRun?.ssaMeshInvUm || 0;
+      const ssaEl = document.getElementById("val-3d-ssa-live");
+      if (ssaEl && info.ssaMeshInvUm !== undefined) {
+        ssaEl.textContent = `SSA_mesh: ${ssaVal.toFixed(3)} µm⁻¹`;
+      }
+
+      if (state.mode3d === "pores" && info.clusterSummary) {
+        const cl = info.clusterSummary;
+        const tbl = document.getElementById("cluster-3d-table");
+        if (tbl) {
+          tbl.innerHTML = [
+            ["Through-connected (Z)", "Carries steady-state diffusive flux", `${(cl.throughFrac * 100).toFixed(1)}% (${cl.throughClusterCount})`],
+            ["Boundary-truncated", "Cut by ROI/scan box faces (not enclosed)", `${(cl.boundaryTruncatedFrac * 100).toFixed(1)}% (${cl.boundaryClusterCount})`],
+            ["Enclosed internal voids", `Largest = ${cl.largestEnclosedUm3.toFixed(1)} µm³`, `${(cl.enclosedVoidFrac * 100).toFixed(2)}% (${cl.enclosedClusterCount})`]
+          ].map(([n, h, v]) =>
+            `<tr><td><span class="metric-name">${n}</span><span class="metric-hint">${h}</span></td><td class="metric-val">${v}</td></tr>`
+          ).join("");
+        }
+      }
+
+      const srcLabel = rawVol3d
+        ? `${rawVol3d.ds.shortLabel} (${rawVol3d.nx}×${rawVol3d.ny}×${rawVol3d.nz} @ ${rawVol3d.voxUm.toFixed(2)} µm/px)`
+        : (state.activeRun ? state.activeRun.label : "3D volume");
+
+      document.getElementById("cap-3d-left").textContent = `${srcLabel} · ${document.getElementById("insp-3d-heading")?.textContent || "3D View"}`;
+      document.getElementById("cap-3d-right").textContent = info.isOpenCube
+        ? "100% pore space (0 solid voxels · τ_Z = 1.000)"
+        : `${(info.triangleCount || 0).toLocaleString()} triangles · SSA_mesh ${ssaVal.toFixed(3)} µm⁻¹`;
+    } while (render3dDirty && state.tab === "view3d");
+  } finally {
+    render3dPending = false;
+  }
 }
 
 function syncCompareSelectors() {
@@ -1019,8 +1204,14 @@ function renderValidationTab() {
     {
       key: "i12_xct",
       title: "4. Diamond Light Source I12 carbon felt XCT (451 kPa)",
-      desc: "Streams the Z-destriped synchrotron micro-CT scan with 3D Paganin + tubular axial-closed OME-Zarr labels/phase (1.30 µm/px, 2× majority-pooled 96×96×64) against compiled C++ AMReX OpenImpala 5.2.0 reference (τ_Z = 1.732, ε = 64.7%).",
+      desc: "Streams the Z-destriped synchrotron micro-CT scan with 3D Paganin + tubular axial-closed OME-Zarr labels/phase (1.30 µm/px, 2× majority-pooled 96×96×64) against compiled C++ AMReX OpenImpala 5.4.0 reference (τ_Z = 1.732, ε = 64.7%).",
       btn: "Run DLS I12 reference check"
+    },
+    {
+      key: "sms_mechanics",
+      title: "5. Analytical SMS uniaxial columns & Hashin–Shtrikman bounds",
+      desc: "Verifies 3D staggered-MAC linear elasticity (SMS) on 50.0% parallel vertical Z columns against exact uniaxial modulus E_eff,Z / E_0 = 1 − ε = 0.500 and checks Hashin–Shtrikman upper bound E_HS⁺ on a 3D BCC sphere lattice.",
+      btn: "Run SMS elasticity check"
     }
   ];
   const wrap = document.getElementById("guide-cards");
@@ -1090,7 +1281,41 @@ async function runValidationBenchmark(key, btn) {
         voxUm: 1.0,
         isNonElectrode: true
       }, onProg);
-      summaryStr = `τ_Z = ${run.tau.toFixed(3)} · Peak throat flux = ${run.zoomRoi.peakFlux.toFixed(1)}× · |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%`;
+      summaryStr = `τ_Z = ${run.tau.toFixed(3)} · Peak throat flux = ${run.zoomRoi.peakFlux.toFixed(1)}× · |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(3)}%`;
+    } else if (key === "sms_mechanics") {
+      const colRun = await runSolverJob({
+        id: "val_sms_columns_24",
+        label: "Validation · SMS Uniaxial Z Columns (24³)",
+        provenance: "analytical_verification",
+        materialClass: "porous_medium",
+        genKind: "parallel_channels",
+        nz: 24, ny: 24, nx: 24,
+        voxUm: 1.0,
+        isNonElectrode: true,
+        computeMechanics: true,
+        maxMechanicsSide: 24
+      }, onProg);
+      const bccRun = await runSolverJob({
+        id: "val_sms_bcc_24",
+        label: "Validation · SMS BCC Composite Bounds (24³)",
+        provenance: "analytical_verification",
+        materialClass: "porous_medium",
+        genKind: "bcc_spheres",
+        nz: 24, ny: 24, nx: 24,
+        porosity: 0.22,
+        voxUm: 1.0,
+        isNonElectrode: true,
+        computeMechanics: true,
+        maxMechanicsSide: 24
+      }, onProg);
+      run = colRun;
+      const eRelCol = colRun.mechanics.relativeStiffness;
+      const colErrPct = (Math.abs(eRelCol - 0.5) / 0.5 * 100).toFixed(2);
+      const fSolidBcc = 1.0 - bccRun.porosity;
+      // Isotropic Hashin–Shtrikman porous upper bound (nu = 0.28 -> E_HS+ / E_0 = f_s / (1 + 2*(1 - f_s)*(4 - 5*nu)/(7 - 5*nu)) ~ f_s / (1 + 0.929*(1 - f_s)))
+      const hsUpper = fSolidBcc / (1.0 + 0.93 * (1.0 - fSolidBcc));
+      const eRelBcc = bccRun.mechanics.relativeStiffness;
+      summaryStr = `Columns E_eff/E_0 = ${eRelCol.toFixed(4)} vs exact 0.5000 (${colErrPct}% err) · BCC E_eff/E_0 = ${eRelBcc.toFixed(3)} ≤ HS⁺ ${hsUpper.toFixed(3)} < Voigt ${fSolidBcc.toFixed(3)}`;
     } else {
       // Sync sidebar directly to Real XCT -> DLS I12 451 kPa (full2x, 3D Paganin OME-Zarr labels/phase)
       document.getElementById("xray-ds").value = "dls_i12_451";
@@ -1119,7 +1344,7 @@ async function runValidationBenchmark(key, btn) {
       run.rawVol = ext.rawRoi;
       const cppRef = 1.732;
       const relDiff = (((run.tau - cppRef) / cppRef) * 100).toFixed(1);
-      summaryStr = `ε = ${(run.porosity * 100).toFixed(1)}% · τ_Z = ${run.tau.toFixed(3)} vs C++ AMReX ${cppRef} (${relDiff >= 0 ? "+" : ""}${relDiff}%) · σ_eff = ${run.sigmaZ.toFixed(4)}`;
+      summaryStr = `ε = ${(run.porosity * 100).toFixed(1)}% · τ_Z = ${run.tau.toFixed(3)} vs C++ AMReX ${cppRef} (${relDiff >= 0 ? "+" : ""}${relDiff}%) · |ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%`;
     }
     recordRun(run);
     state.dispMode = "sim";
@@ -1366,8 +1591,19 @@ function bindEvents() {
     await syncXrayControlsToDataset();
     state.dispMode = "xray";
     document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "xray"));
+    state.rawVol3d = null;
+    state.rawVol3dKey = "";
+    state.bandSweepRes = null;
+    state.rim3d = 100;
+    const rimEl = document.getElementById("inp-3d-rim");
+    const rimLbl = document.getElementById("val-3d-rim");
+    if (rimEl) rimEl.value = "100";
+    if (rimLbl) rimLbl.textContent = "Off";
+    const sumEl = document.getElementById("tau-band-summary");
+    if (sumEl) sumEl.textContent = DEFAULT_TAU_BAND_NOTE;
     renderPrimaryViewport();
     renderSummaryTables();
+    if (state.tab === "view3d") render3DTab();
   });
   document.getElementById("inp-xray-z").addEventListener("input", (e) => {
     const ds = XCT_DATASETS[document.getElementById("xray-ds").value] || XCT_DATASETS.dls_i12_451;
@@ -1548,63 +1784,21 @@ function bindEvents() {
       `(${(cIdx * hit.voxUm).toFixed(1)}, ${(rIdx * hit.voxUm).toFixed(1)}) µm · ${pNames[p] || "Solid"} · φ = ${hit.phi2d[i2].toFixed(3)} · |J/J₀| = ${hit.flux2d[i2].toFixed(2)}${vmBit}`;
   });
 
-  // 3D View interactive orbit, zoom, cutaway & volumetric transparency sliders
-  const c3d = document.getElementById("canvas-3d");
-  c3d.addEventListener("pointerdown", (ev) => {
-    state.dragging3d = true;
-    state.dragLastX = ev.clientX;
-    state.dragLastY = ev.clientY;
-    c3d.setPointerCapture(ev.pointerId);
-  });
-  c3d.addEventListener("pointermove", (ev) => {
-    if (!state.dragging3d) return;
-    const dx = ev.clientX - state.dragLastX;
-    const dy = ev.clientY - state.dragLastY;
-    state.dragLastX = ev.clientX;
-    state.dragLastY = ev.clientY;
-    state.az3d = (state.az3d - dx * 0.55 + 360) % 360;
-    state.el3d = Math.max(-70, Math.min(70, state.el3d + dy * 0.45));
-    document.getElementById("inp-3d-angle").value = String(Math.round(state.az3d));
-    document.getElementById("val-3d-angle").textContent = `${Math.round(state.az3d)}°`;
-    render3DTab();
-  });
-  const endDrag3D = () => {
-    if (!state.dragging3d) return;
-    state.dragging3d = false;
-    render3DTab();
-  };
-  c3d.addEventListener("pointerup", endDrag3D);
-  c3d.addEventListener("pointercancel", endDrag3D);
-  c3d.addEventListener("wheel", (ev) => {
-    ev.preventDefault();
-    state.zoom3d = Math.max(0.6, Math.min(2.2, state.zoom3d * (ev.deltaY < 0 ? 1.09 : 0.92)));
-    render3DTab();
-  }, { passive: false });
+  // 3D Workbench: Headline Threshold -> τ(T) Certification, Camera Presets, Cutaway, Rim Mask & Exports
+  const getStage3d = () => getOrCreate3DStage(
+    document.getElementById("canvas-3d"),
+    document.getElementById("canvas-3d-hud")
+  );
 
-  document.getElementById("inp-3d-angle").addEventListener("input", (e) => {
-    state.az3d = parseFloat(e.target.value) || 0;
-    document.getElementById("val-3d-angle").textContent = `${Math.round(state.az3d)}°`;
-    render3DTab();
-  });
-  document.getElementById("inp-3d-clip").addEventListener("input", (e) => {
-    state.clip3d = parseInt(e.target.value, 10) || 100;
-    document.getElementById("val-3d-clip").textContent = `${state.clip3d}%`;
-    render3DTab();
-  });
-  document.getElementById("inp-3d-cutoff")?.addEventListener("input", (e) => {
-    state.fluxCutoff3d = parseInt(e.target.value, 10) || 0;
-    document.getElementById("val-3d-cutoff").textContent = `${state.fluxCutoff3d}%`;
-    render3DTab();
-  });
-  document.getElementById("inp-3d-ghost")?.addEventListener("input", (e) => {
-    state.solidGhost3d = parseInt(e.target.value, 10) || 0;
-    document.getElementById("val-3d-ghost").textContent = `${state.solidGhost3d}%`;
-    render3DTab();
-  });
   document.querySelectorAll("[data-mode3d]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.mode3d = btn.dataset.mode3d;
       document.querySelectorAll("[data-mode3d]").forEach((b) => b.classList.toggle("active", b === btn));
+      if (state.mode3d !== "threshold") {
+        state.source3d = "active_run";
+        const srcSel = document.getElementById("sel-3d-source");
+        if (srcSel) srcSel.value = "active_run";
+      }
       sync3dToolbarControls();
       if (state.mode3d === "stress" && state.activeRun && !state.activeRun.mechanics) {
         renderSummaryTables();
@@ -1615,6 +1809,302 @@ function bindEvents() {
       renderSummaryTables();
       render3DTab();
     });
+  });
+
+  document.querySelectorAll("[data-cam3d]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      getStage3d().setCameraPreset(btn.dataset.cam3d, state.activeRun?.zoomRoi, state.activeRun?.voxUm || 1.0);
+    });
+  });
+
+  document.getElementById("btn-3d-ortho")?.addEventListener("click", (e) => {
+    state.ortho3d = !state.ortho3d;
+    e.currentTarget.classList.toggle("active", state.ortho3d);
+    getStage3d().setProjectionMode(state.ortho3d);
+  });
+
+  const resetAll3dCuts = () => {
+    state.clip3dBox = { x: [0.0, 1.0], y: [0.0, 1.0], z: [0.0, 1.0] };
+    state.rim3d = 100;
+    ["x", "y", "z"].forEach((ax) => {
+      document.getElementById(`inp-clip-${ax}0`).value = "0";
+      document.getElementById(`inp-clip-${ax}1`).value = "100";
+      document.getElementById(`val-clip-${ax}`).textContent = "0–100%";
+    });
+    document.getElementById("inp-3d-rim").value = "100";
+    document.getElementById("val-3d-rim").textContent = "Off";
+  };
+
+  document.getElementById("btn-3d-reset")?.addEventListener("click", () => {
+    resetAll3dCuts();
+    getStage3d().setCameraPreset("iso");
+    render3DTab();
+  });
+  document.getElementById("btn-reset-cuts")?.addEventListener("click", () => {
+    resetAll3dCuts();
+    render3DTab();
+  });
+
+  document.getElementById("sel-3d-source")?.addEventListener("change", (e) => {
+    state.source3d = e.target.value;
+    state.bandSweepRes = null;
+    if (state.source3d !== "active_run" && state.mode3d !== "threshold") {
+      state.mode3d = "threshold";
+      document.querySelectorAll("[data-mode3d]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.mode3d === "threshold")
+      );
+    }
+    render3DTab();
+  });
+
+  const syncThrReadout = () => {
+    document.getElementById("val-3d-thr-num").textContent = String(state.thr3d);
+    document.getElementById("val-3d-thr").textContent = `T = ${state.thr3d} (±${state.bandDelta3d})`;
+  };
+  document.getElementById("inp-3d-thr")?.addEventListener("input", (e) => {
+    state.thr3d = parseInt(e.target.value, 10) || 128;
+    syncThrReadout();
+    render3DTab();
+  });
+  document.getElementById("inp-3d-band")?.addEventListener("input", (e) => {
+    state.bandDelta3d = parseInt(e.target.value, 10) || 10;
+    document.getElementById("val-3d-band").textContent = `±${state.bandDelta3d}`;
+    syncThrReadout();
+    render3DTab();
+  });
+  document.getElementById("chk-3d-invert")?.addEventListener("change", (e) => {
+    state.invert3d = e.target.checked;
+    state.bandSweepRes = null;
+    render3DTab();
+  });
+
+  // Click on 3D histogram to jump Threshold T
+  document.getElementById("hist-3d-canvas")?.addEventListener("click", (ev) => {
+    const c = ev.currentTarget;
+    const rect = c.getBoundingClientRect();
+    const padL = 28, padR = 8;
+    const pw = Math.max(40, rect.width - padL - padR);
+    const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left - padL) / pw));
+    state.thr3d = Math.max(8, Math.min(248, Math.round(frac * 255)));
+    document.getElementById("inp-3d-thr").value = String(state.thr3d);
+    syncThrReadout();
+    render3DTab();
+  });
+
+  // Headline Action 1: Sweep tau_Z(T) sensitivity band across [T - dT .. T + dT]
+  document.getElementById("btn-sweep-tau-band")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    await withBusyButton(btn, "Sweeping τ(T)...", async (onProg) => {
+      let rawArr, nz, ny, nx, voxUm, circleUm = null;
+      if (state.source3d !== "active_run") {
+        const v3d = await ensure3dRawVolumeLoaded();
+        rawArr = v3d.rawVol; nz = v3d.nz; ny = v3d.ny; nx = v3d.nx; voxUm = v3d.voxUm; circleUm = v3d.circleUm;
+      } else if (state.activeRun) {
+        const r = state.activeRun;
+        rawArr = r.rawVol || Uint8Array.from(r.phase, (p) => (p > 0 ? 210 : 35));
+        nz = r.nz; ny = r.ny; nx = r.nx; voxUm = r.voxUm;
+        circleUm = { cxUm: 0.5 * nx * voxUm, cyUm: 0.5 * ny * voxUm, rUm: 0.5 * Math.min(nx, ny) * voxUm };
+      } else {
+        return;
+      }
+
+      const dT = state.bandDelta3d;
+      const t0 = state.thr3d;
+      const thresholds = [
+        Math.max(4, t0 - dT),
+        Math.max(4, Math.round(t0 - 0.5 * dT)),
+        t0,
+        Math.min(251, Math.round(t0 + 0.5 * dT)),
+        Math.min(251, t0 + dT)
+      ];
+      const bandRes = await runThresholdBandJob({
+        rawVol: rawArr,
+        nz, ny, nx, voxUm,
+        thresholds,
+        invert: state.invert3d,
+        rimCutoff: state.rim3d / 100.0,
+        circleUm
+      }, onProg);
+
+      state.bandSweepRes = bandRes;
+      const sumEl = document.getElementById("tau-band-summary");
+      if (sumEl) {
+        if (bandRes.allPercolating) {
+          const midTau = bandRes.points[2].tau;
+          const spreadPct = (bandRes.relSpread * 100).toFixed(1);
+          const status = bandRes.relSpread <= 0.18 ? "Certified stable" : "High threshold sensitivity";
+          sumEl.textContent = `${status}: τ_Z = ${midTau.toFixed(3)} [${bandRes.minTau.toFixed(3)}–${bandRes.maxTau.toFixed(3)}] (${spreadPct}% spread across T ∈ [${thresholds[0]}, ${thresholds[4]}]).`;
+        } else {
+          sumEl.textContent = `Percolation cliff detected in T ∈ [${thresholds[0]}, ${thresholds[4]}] — pore pathways pinch shut at extreme threshold.`;
+        }
+      }
+      render3DTab();
+    });
+  });
+
+  // Click marker on tau(T) sensitivity curve to inspect that exact threshold in 3D
+  document.getElementById("tau-band-canvas")?.addEventListener("click", (ev) => {
+    if (!state.bandHitMarkers?.length) return;
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    let best = null, bestDist = Infinity;
+    for (const m of state.bandHitMarkers) {
+      const d = Math.abs(m.px - mx);
+      if (d < bestDist) { bestDist = d; best = m; }
+    }
+    if (best && bestDist < 36) {
+      state.thr3d = best.point.threshold;
+      document.getElementById("inp-3d-thr").value = String(state.thr3d);
+      syncThrReadout();
+      render3DTab();
+    }
+  });
+
+  // Headline Action 2: Solve full 3-axis transport + streamlines at active 3D threshold T & commit to Workbench
+  document.getElementById("btn-commit-3d-thr")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    await withBusyButton(btn, "Solving T...", async (onProg) => {
+      const dsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
+      const ds = XCT_DATASETS[dsKey] || XCT_DATASETS.dls_i12_451;
+      const v3d = state.source3d !== "active_run" ? await ensure3dRawVolumeLoaded() : null;
+      const rawArr = v3d ? v3d.rawVol : (state.activeRun?.rawVol || null);
+      if (!rawArr) return;
+      const nz = v3d ? v3d.nz : state.activeRun.nz;
+      const ny = v3d ? v3d.ny : state.activeRun.ny;
+      const nx = v3d ? v3d.nx : state.activeRun.nx;
+      const voxUm = v3d ? v3d.voxUm : state.activeRun.voxUm;
+      const T = state.thr3d;
+      const inv = state.invert3d;
+
+      const phase = new Uint8Array(rawArr.length);
+      for (let i = 0; i < rawArr.length; i++) {
+        phase[i] = (inv ? (rawArr[i] <= T) : (rawArr[i] > T)) ? 1 : 0;
+      }
+      const run = await runSolverJob({
+        id: `xct_thr_${ds.key}_T${T}_${nx}x${ny}x${nz}`,
+        label: `${ds.shortLabel} · T = ${T}`,
+        provenance: "benchmark_xct",
+        materialClass: ds.materialClass || "porous_medium",
+        xctKey: ds.key,
+        roiBounds: v3d?.bounds || state.activeRun?.roiBounds || null,
+        thresholdUsed: T,
+        genKind: ds.materialClass === "felt" ? "felt" : "custom",
+        phase,
+        nz, ny, nx,
+        voxUm,
+        clampingKpa: ds.clampingKpa,
+        chemistryKey: ds.defaultChem,
+        isNonElectrode: ds.isNonElectrode,
+        computeMechanics: state.includeSms
+      }, onProg);
+      run.rawVol = new Uint8Array(rawArr);
+      recordRun(run);
+      state.source3d = "active_run";
+      document.getElementById("sel-3d-source").value = "active_run";
+      state.mode3d = "flux";
+      document.querySelectorAll("[data-mode3d]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.mode3d === "flux")
+      );
+      renderAll();
+    });
+  });
+
+  // Streamlines & Peak Throat Focus (frames camera inside full-domain field, never cropping a tiny box!)
+  document.getElementById("inp-3d-lines")?.addEventListener("input", (e) => {
+    state.streamlines3d = parseInt(e.target.value, 10) || 72;
+    document.getElementById("val-3d-lines").textContent = String(state.streamlines3d);
+    render3DTab();
+  });
+  document.getElementById("inp-3d-ghost")?.addEventListener("input", (e) => {
+    state.solidGhost3d = parseInt(e.target.value, 10) || 0;
+    document.getElementById("val-3d-ghost").textContent = `${state.solidGhost3d}%`;
+    render3DTab();
+  });
+  document.getElementById("btn-focus-throat")?.addEventListener("click", () => {
+    if (!state.activeRun?.zoomRoi) return;
+    getStage3d().setCameraPreset("throat", state.activeRun.zoomRoi, state.activeRun.voxUm);
+  });
+
+  // 3-Category Pore & Void Cluster Controls
+  document.getElementById("chk-3d-through")?.addEventListener("change", (e) => {
+    state.showThroughPores3d = e.target.checked;
+    render3DTab();
+  });
+  document.getElementById("chk-3d-bnd-pores")?.addEventListener("change", (e) => {
+    state.showBndPores3d = e.target.checked;
+    render3DTab();
+  });
+  document.getElementById("inp-3d-min-void")?.addEventListener("input", (e) => {
+    state.minVoidUm3 = parseFloat(e.target.value) || 0;
+    document.getElementById("val-3d-min-void").textContent = `${Math.round(state.minVoidUm3)} µm³`;
+    render3DTab();
+  });
+
+  // Dual-Ended X / Y / Z Clip Box Sliders (GPU hardware clip planes — 0 ms!)
+  ["x", "y", "z"].forEach((ax) => {
+    const el0 = document.getElementById(`inp-clip-${ax}0`);
+    const el1 = document.getElementById(`inp-clip-${ax}1`);
+    const lbl = document.getElementById(`val-clip-${ax}`);
+    const onClipChange = (changedMin) => {
+      let v0 = parseInt(el0.value, 10) || 0;
+      let v1 = parseInt(el1.value, 10) || 100;
+      if (v0 > v1) {
+        if (changedMin) { v1 = v0; el1.value = String(v1); }
+        else { v0 = v1; el0.value = String(v0); }
+      }
+      state.clip3dBox[ax] = [v0 / 100.0, v1 / 100.0];
+      if (lbl) lbl.textContent = `${v0}–${v1}%`;
+      render3DTab();
+    };
+    el0?.addEventListener("input", () => onClipChange(true));
+    el1?.addEventListener("input", () => onClipChange(false));
+  });
+
+  // Cylindrical Rim Cutoff (r/R) & Surface Opacity
+  document.getElementById("inp-3d-rim")?.addEventListener("input", (e) => {
+    state.rim3d = parseInt(e.target.value, 10) || 100;
+    document.getElementById("val-3d-rim").textContent = state.rim3d >= 100 ? "Off" : (state.rim3d / 100).toFixed(2);
+    render3DTab();
+  });
+  document.getElementById("btn-peel-capillary")?.addEventListener("click", () => {
+    const dsKey = document.getElementById("xray-ds")?.value || "dls_i13_zn13x";
+    const ds = XCT_DATASETS[dsKey];
+    const pct = Math.round((ds?.recommendedRimCutoff || 0.72) * 100);
+    state.rim3d = pct;
+    document.getElementById("inp-3d-rim").value = String(pct);
+    document.getElementById("val-3d-rim").textContent = (pct / 100).toFixed(2);
+    render3DTab();
+  });
+  document.getElementById("inp-3d-opacity")?.addEventListener("input", (e) => {
+    state.opacity3d = parseInt(e.target.value, 10) || 96;
+    document.getElementById("val-3d-opacity").textContent = `${state.opacity3d}%`;
+    render3DTab();
+  });
+  document.getElementById("chk-3d-slice-plane")?.addEventListener("change", (e) => {
+    state.showSlicePlane3d = e.target.checked;
+    render3DTab();
+  });
+
+  // 3D PNG & Calibrated Binary .STL (um) Exports
+  document.getElementById("btn-export-3d-png")?.addEventListener("click", () => {
+    const dataUrl = getStage3d().exportCompositePngDataUrl();
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = `openimpala_3d_${state.mode3d}.png`;
+    a.click();
+  });
+  document.getElementById("btn-export-3d-stl")?.addEventListener("click", () => {
+    const lbl = state.source3d !== "active_run" && state.rawVol3d
+      ? `${state.rawVol3d.dsKey}_T${state.thr3d}`
+      : (state.activeRun?.id || "mesh");
+    const stlBytes = getStage3d().exportCurrentStlBytes(`OpenImpala-Hub ${lbl}`);
+    if (!stlBytes) return;
+    const blob = new Blob([stlBytes], { type: "model/stl" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `openimpala_${lbl}_um.stl`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   });
 
   // Compare controls

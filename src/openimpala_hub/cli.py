@@ -49,8 +49,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--voxel-size-um",
         type=float,
-        default=1.6,
-        help="Isotropic physical voxel spacing in micrometres when using uncalibrated --input (default: 1.6)",
+        default=1.30,
+        help="Isotropic physical voxel spacing in micrometres when using uncalibrated --input (default: 1.30)",
     )
     p_run.add_argument(
         "--voxel-spacing-zyx-um",

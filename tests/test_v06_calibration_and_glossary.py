@@ -178,9 +178,15 @@ console.log(JSON.stringify({
 
 
 def test_banned_glossary_and_broken_api_strings_absent() -> None:
-    """Enforce v0.6.0 Language Glossary and ban deprecated URLs / broken API names across UI source."""
+    """Enforce v0.6.0+ Language Glossary and ban deprecated URLs / broken API names across UI source."""
     banned_substrings = [
         "detour factor",
+        "pathway tortuosity",
+        "cauchy ssa",
+        "ring-audited",
+        "3d sdf generator",
+        "dual flood-fill",
+        "contact hotspot",
         "jameslehoux.com",
         "read_tiff_stack",
         "binarize_otsu",
@@ -310,8 +316,8 @@ console.log(JSON.stringify({{
         assert len(res["nmcPreviewThresholds"]) == 2
         # 3. Carbon-paper GDL micro-CT: open macro-pores preserved (~75.6% pore, never filled into solid!)
         assert 0.70 <= res["gdl"]["pore"] <= 0.86
-        # 4. DLS I13-2 Zeolite 13X: interior crystal ROI is >96% solid (96.9%, zero 50/50 photon-noise static!)
-        assert 0.45 <= res["i13Full"]["pore"] <= 0.68
+        # 4. DLS I13-2 Zeolite 13X: full 400x400 FOV (~76.5% pore) & interior crystal ROI >96% solid (zero photon-noise static!)
+        assert 0.68 <= res["i13Full"]["pore"] <= 0.82
         assert res["i13Interior"]["solid"] >= 0.96
         # 5. OpenImpala 2-phase benchmark 100^3: fixed polarity -> ~60.2% raw / ~57.5% 2x majority-pooled pore
         assert 0.55 <= res["cer"]["pore"] <= 0.66

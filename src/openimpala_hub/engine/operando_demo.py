@@ -4,7 +4,7 @@ Priority order in `discover_operando_datasets()`:
 1. Externally mounted full-size multi-GB `Ag05` / `Cu04` operando TIFF stacks (`$OPENIMPALA_HUB_OPERANDO_DIR`).
 2. Real committed OME-Zarr v0.4 datasets in `<repo>/docs_site/data/`:
    - `dls_i12_felt`: Diamond Light Source `I12` Virgin Carbon Felt in-situ compression series
-     (`68`, `238`, `451 kPa`, `128 x 192 x 192` at `1.6 um/px`).
+     (`451 kPa`, `128 x 192 x 192` at `1.30 um/px`, Optical Module 4).
    - `dls_i13_zn13x`: Diamond Light Source `I13-2` Zeolite 13X capillary + 500 um ruby fiducial
      (`48 x 400 x 400` at `3.25 um/px`, Green et al., Scientific Data 12, 329 (2025)).
    - `nlm25_xct`: Segmented dendritic / porous micro-CT (`128 x 256 x 256` at `2.0 um/px`).
@@ -209,7 +209,7 @@ def discover_operando_datasets() -> dict[str, OperandoDataset]:
                     timepoints=tuple(tps_cu),
                 )
 
-    # 2. Real bundled synchrotron & micro-CT OME-Zarr v0.4 datasets in docs_site/data/ (ring-audited)
+    # 2. Real bundled synchrotron & micro-CT OME-Zarr v0.4 datasets in docs_site/data/
     zdir = _bundled_zarr_dir()
     cer_store = zdir / "openimpala_ceramic_100.ome.zarr"
     cer_csv = zdir / "openimpala_ceramic_100.csv"

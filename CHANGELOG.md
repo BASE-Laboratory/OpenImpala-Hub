@@ -1,0 +1,18 @@
+# Changelog
+
+## `v0.7.0` — 2026-12-03
+
+### Headline 3D Threshold $\rightarrow \tau(T)$ Certification & WebGL Workbench
+- **Interactive 3D Threshold & $\tau(T)$ Sensitivity Explorer:** Added pre-segmentation 3D X-ray CT threshold exploration paired with a 256-bin 3D intensity histogram, live Marching Cubes surface extraction, cylindrical rim cutoff (`r / R`), dual-ended `X / Y / Z` clip planes, and one-click `MG-PCG` $\tau_Z(T)$ sensitivity sweeps across plausible threshold bands `[T - ΔT .. T + ΔT]`.
+- **Hardware-Accelerated WebGL2 Scene + Preserved Fallback:** Integrated vendored zero-CDN `three.module.min.js` + `OrbitControls` (`MIT`) for 60 fps orbit, pan, zoom, GPU clipping planes, synced 2D slice plane overlay, and binary `.STL` (`µm`) export, keeping the existing CPU ray-caster (`render3d_fallback.js`) untouched for software/headless environments.
+- **Research Lineage & Attribution:** Credited **Ali Humza Butt** (*The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data*, MSc Dissertation COMP1252, University of Greenwich, 2026) across the `Cite & Credits` modal, `CITATION.cff`, `README.md`, and automated test suite for the Marching Cubes 3D threshold/histogram workflow, cylindrical `r/R` rim masking, dual-ended 3-axis clip box, lazy tab gating, and 3D spatial defect clustering design.
+
+### Solver Convergence, Metrology & Validation Fixes
+- **Single Source of Truth for Voxel Pitch (`1.30 µm/px` on DLS `I12`):** Unified all stale `1.6 µm` references on DLS `I12` carbon felt to `1.30 µm/px` (Optical Module 4) across Python presets, `README.md`, `manifest.json`, OME-Zarr `.zattrs`, and `zarr_io.js`, enforced by `scripts/verify_nexus_voxel_size.py` and `pytest`.
+- **Converged `Float64Array` `MG-PCG` Solver (`|ΔJ / J| < 0.1%`):** Replaced the 64-sweep `Float32` SOR clamp in `pcg_solver.js` with multigrid-warm-started `Float64Array` Preconditioned Conjugate Gradient (`MG-PCG`), eliminating the `5.5–19%` real-scan flux imbalance before streamline integration.
+- **Unified `6-Connected` Topology & 3-Way Pore Cluster Classification:** Unified solid conduction, pore percolation, and 3D cluster labeling onto 6-connected face-sharing, separating pores into `Through-connected backbone`, `Boundary-truncated` (touching ROI box faces), and `Enclosed internal voids` (`µm³`).
+- **Marching Cubes `SSA_mesh` Consistency:** Unified table, permeability, electrochemistry, and 3D surface readouts onto triangulated Marching Cubes `SSA_mesh` (`µm⁻¹`), eliminating 6-face voxel staircase anisotropy bias while retaining `SSA_voxel` for reference.
+- **Analytical `SMS` Mechanics & Non-Trivial Streamline Benchmarks:** Added Validation Benchmark #5 testing exact uniaxial column modulus ($E_{\text{eff}}/E_0 = 1 - \varepsilon$), Poisson expansion, and Hashin–Shtrikman bounds, plus BCC and pinhole 3D streamline conservation tests.
+
+## `v0.6.6` — 2026-12-02
+- Synced `OpenImpala >= 5.4.0` blocking-electrode tortuosity and upgraded `DLS I12` 3D Paganin + Hessian cylinder-axis closing (`z = 52` & `z = 53`).

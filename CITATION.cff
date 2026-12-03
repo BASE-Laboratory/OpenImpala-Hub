@@ -1,12 +1,12 @@
 cff-version: 1.2.0
-title: "The OpenImpala Hub: Interactive Microstructure Synthesis, Transport Simulation, and Autonomous Experiment Steering"
-message: "If you use OpenImpala-Hub in your research or teaching, please cite this software alongside OpenImpala."
+title: "The OpenImpala Hub: Interactive Microstructure Synthesis, Tomogram Certification, Transport Simulation, and Autonomous Experiment Steering"
+message: "If you use OpenImpala-Hub in your research or teaching, please cite this software alongside OpenImpala and the foundational research below."
 type: software
-version: 0.1.0
-date-released: "2026-11-25"
+version: 0.7.0
+date-released: "2026-12-03"
 license: BSD-3-Clause
 repository-code: "https://github.com/BASE-Laboratory/OpenImpala-Hub"
-url: "https://github.com/BASE-Laboratory/OpenImpala-Hub"
+url: "https://base-laboratory.github.io/OpenImpala-Hub/"
 authors:
   - given-names: James
     family-names: Le Houx
@@ -23,6 +23,7 @@ keywords:
   - porous-media
   - battery-modelling
   - tortuosity
+  - tomogram-certification
   - generative-ai
   - x-ray-tomography
   - digital-twin
@@ -40,3 +41,24 @@ references:
     pages: "100729"
     year: 2021
     doi: "10.1016/j.softx.2021.100729"
+  - type: article
+    title: "Homogenisation-based effective diffusivity in porous battery electrodes"
+    authors:
+      - given-names: James
+        family-names: Le Houx
+      - given-names: Denis
+        family-names: Kramer
+    journal: "Transport in Porous Media"
+    volume: 150
+    pages: "71-88"
+    year: 2023
+    doi: "10.1007/s11242-023-01993-7"
+  - type: thesis
+    title: "The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data"
+    authors:
+      - given-names: Ali Humza
+        family-names: Butt
+    institution: "University of Greenwich"
+    department: "School of Computing and Mathematical Sciences"
+    thesis-type: "MSc Dissertation (COMP1252)"
+    year: 2026

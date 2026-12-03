@@ -1,64 +1,11 @@
 /**
- * Ultra-Fast Monomorphic L1/L2-Cache-Friendly 3-Axis Finite-Volume SOR Solver,
- * 26-Connected Solid-Network Conduction Solver, and 3D Integral-Volume Bottleneck (`Zoom-ROI`) Finder.
+ * Converged `Float64Array` Symmetric-Gauss–Seidel Preconditioned Conjugate Gradient (`SGS-PCG`)
+ * + 2-Level Multigrid Warm-Started 3-Axis Finite-Volume Transport Solver (`|ΔJ / J| < 0.1%`),
+ * Unified `6-Connected` Solid-Network Conduction Solver, Marching Cubes `SSA_mesh` Integrator,
+ * and 3D Bottleneck (`zoomRoi`) Locator.
  */
 
-function sweepBinaryMonomorphic(u, padAct, invDiag, nz, ny, nx, pxy, px, maxIter, omegaOpt, evalFlux, fluxBalTol) {
-  let iters = 0;
-  let fluxStats = evalFlux();
-  for (let it = 1; it <= maxIter; it++) {
-    iters = it;
-    const omega = it === 1 ? 1.0 : (it < 6 ? 1.48 : omegaOpt);
-    for (let parity = 0; parity < 2; parity++) {
-      for (let z = 1; z <= nz; z++) {
-        const zOff = z * pxy;
-        for (let y = 1; y <= ny; y++) {
-          const rowOff = zOff + y * px;
-          const xStart = 1 + ((z + y + parity) & 1);
-          for (let x = xStart; x <= nx; x += 2) {
-            const p = rowOff + x;
-            if (padAct[p] !== 1) continue;
-            const s = (padAct[p - pxy] * u[p - pxy]) + (padAct[p + pxy] * u[p + pxy])
-                    + (padAct[p - px]  * u[p - px])  + (padAct[p + px]  * u[p + px])
-                    + (padAct[p - 1]   * u[p - 1])   + (padAct[p + 1]   * u[p + 1]);
-            u[p] += omega * (s * invDiag[p] - u[p]);
-          }
-        }
-      }
-    }
-    if (it >= 24 && it % 16 === 0) {
-      fluxStats = evalFlux();
-      if (fluxStats.mismatch < fluxBalTol && it >= 48) break;
-    }
-  }
-  fluxStats = evalFlux();
-  return { iters, fluxStats };
-}
-
-function sweepWeightedMonomorphic(u, dofPadIdx, packedW, nAct, pxy, px, maxIter, omegaOpt, evalFlux, fluxBalTol) {
-  let iters = 0;
-  let fluxStats = evalFlux();
-  for (let it = 1; it <= maxIter; it++) {
-    iters = it;
-    const omega = it === 1 ? 1.0 : (it < 6 ? 1.48 : omegaOpt);
-    for (let k = 0, wOff = 0; k < nAct; k++, wOff += 7) {
-      const p = dofPadIdx[k];
-      const s = packedW[wOff]     * u[p - pxy]
-              + packedW[wOff + 1] * u[p + pxy]
-              + packedW[wOff + 2] * u[p - px]
-              + packedW[wOff + 3] * u[p + px]
-              + packedW[wOff + 4] * u[p - 1]
-              + packedW[wOff + 5] * u[p + 1];
-      u[p] += omega * (s * packedW[wOff + 6] - u[p]);
-    }
-    if (it >= 24 && it % 16 === 0) {
-      fluxStats = evalFlux();
-      if (fluxStats.mismatch < fluxBalTol && it >= 48) break;
-    }
-  }
-  fluxStats = evalFlux();
-  return { iters, fluxStats };
-}
+import { computeMarchingCubesSsa } from "./marching_cubes.js?v=0.7.0";
 
 export function poolPhase2x(phase, nz, ny, nx) {
   const hz = nz >> 1, hy = ny >> 1, hx = nx >> 1;
@@ -84,16 +31,233 @@ export function poolPhase2x(phase, nz, ny, nx) {
   return { phase: out, nz: hz, ny: hy, nx: hx };
 }
 
+/**
+ * SolveSPD `A * u = rhs` on `m` lexicographically ordered 6-connected active DOFs using
+ * Symmetric Gauss–Seidel Preconditioned Conjugate Gradient (`SGS-PCG`) in `Float64Array`
+ * until BOTH `||r||_2 / ||b||_2 <= relResTol` AND `|qIn - qOut| / qMean <= fluxBalTol`.
+ */
+function runSgsPcgBinary(u, rhs, n0, n1, n2, n3, n4, n5, diag, invD, outIdx, inIdx, m, {
+  fluxBalTol = 1.0e-3,
+  relResTol = 1.0e-6,
+  maxIter = 1200
+} = {}) {
+  const r = new Float64Array(m + 1);
+  const zVec = new Float64Array(m + 1);
+  const p = new Float64Array(m + 1);
+  const Ap = new Float64Array(m + 1);
+  u[m] = 0.0;
+
+  // Smooth initial guess with 2 branchless symmetric Gauss-Seidel passes
+  for (let pass = 0; pass < 2; pass++) {
+    for (let k = 0; k < m; k++) {
+      u[k] = (rhs[k] + u[n0[k]] + u[n1[k]] + u[n2[k]] + u[n3[k]] + u[n4[k]] + u[n5[k]]) * invD[k];
+    }
+    u[m] = 0.0;
+    for (let k = m - 1; k >= 0; k--) {
+      u[k] = (rhs[k] + u[n0[k]] + u[n1[k]] + u[n2[k]] + u[n3[k]] + u[n4[k]] + u[n5[k]]) * invD[k];
+    }
+    u[m] = 0.0;
+  }
+
+  const applySgsPrecond = (res, dst) => {
+    dst[m] = 0.0;
+    for (let k = 0; k < m; k++) {
+      dst[k] = (res[k] + dst[n0[k]] + dst[n2[k]] + dst[n4[k]]) * invD[k];
+    }
+    dst[m] = 0.0;
+    for (let k = m - 1; k >= 0; k--) {
+      dst[k] = (dst[k] * diag[k] + dst[n1[k]] + dst[n3[k]] + dst[n5[k]]) * invD[k];
+    }
+    dst[m] = 0.0;
+  };
+
+  const matVec = (src, dst) => {
+    src[m] = 0.0;
+    for (let k = 0; k < m; k++) {
+      dst[k] = diag[k] * src[k] - src[n0[k]] - src[n1[k]] - src[n2[k]] - src[n3[k]] - src[n4[k]] - src[n5[k]];
+    }
+  };
+
+  const evalFlux = () => {
+    let qOut = 0.0, qIn = 0.0;
+    for (let i = 0; i < outIdx.length; i++) qOut += 2.0 * u[outIdx[i]];
+    for (let i = 0; i < inIdx.length; i++) qIn += 2.0 * (1.0 - u[inIdx[i]]);
+    const qMean = 0.5 * (qOut + qIn);
+    const mismatch = qMean > 1e-12 ? Math.abs(qIn - qOut) / qMean : 0.0;
+    return { qOut, qIn, qMean, mismatch };
+  };
+
+  let bNormSq = 0.0;
+  let rNormSq = 0.0;
+  matVec(u, Ap);
+  for (let k = 0; k < m; k++) {
+    bNormSq += rhs[k] * rhs[k];
+    const rk = rhs[k] - Ap[k];
+    r[k] = rk;
+    rNormSq += rk * rk;
+  }
+  bNormSq = Math.max(1e-24, bNormSq);
+
+  let fluxStats = evalFlux();
+  if (Math.sqrt(rNormSq / bNormSq) <= relResTol && fluxStats.mismatch <= fluxBalTol) {
+    return { iters: 2, fluxStats };
+  }
+
+  applySgsPrecond(r, zVec);
+  let rz = 0.0;
+  for (let k = 0; k < m; k++) {
+    p[k] = zVec[k];
+    rz += r[k] * zVec[k];
+  }
+
+  let iters = 0;
+  for (let it = 1; it <= maxIter; it++) {
+    iters = it;
+    matVec(p, Ap);
+    let pAp = 0.0;
+    for (let k = 0; k < m; k++) pAp += p[k] * Ap[k];
+    if (Math.abs(pAp) < 1e-30) break;
+    const alpha = rz / pAp;
+
+    rNormSq = 0.0;
+    for (let k = 0; k < m; k++) {
+      u[k] += alpha * p[k];
+      const rk = r[k] - alpha * Ap[k];
+      r[k] = rk;
+      rNormSq += rk * rk;
+    }
+
+    if (it % 5 === 0 || Math.sqrt(rNormSq / bNormSq) <= relResTol) {
+      fluxStats = evalFlux();
+      if (fluxStats.mismatch <= fluxBalTol && Math.sqrt(rNormSq / bNormSq) <= relResTol * 15.0) {
+        break;
+      }
+    }
+
+    applySgsPrecond(r, zVec);
+    let rzNew = 0.0;
+    for (let k = 0; k < m; k++) rzNew += r[k] * zVec[k];
+    if (Math.abs(rz) < 1e-30) break;
+    const beta = rzNew / rz;
+    rz = rzNew;
+    for (let k = 0; k < m; k++) {
+      p[k] = zVec[k] + beta * p[k];
+    }
+  }
+
+  fluxStats = evalFlux();
+  return { iters, fluxStats };
+}
+
+function runSgsPcgWeighted(u, rhs, n0, n1, n2, n3, n4, n5, w6, diag, invD, outIdx, outG, inIdx, inG, m, {
+  fluxBalTol = 1.0e-3,
+  relResTol = 1.0e-6,
+  maxIter = 1200
+} = {}) {
+  const r = new Float64Array(m);
+  const zVec = new Float64Array(m);
+  const p = new Float64Array(m);
+  const Ap = new Float64Array(m);
+
+  const applySgsPrecond = (res, dst) => {
+    for (let k = 0; k < m; k++) {
+      const b = k * 6;
+      let s = res[k];
+      const a0 = n0[k]; if (a0 >= 0) s += w6[b] * dst[a0];
+      const a2 = n2[k]; if (a2 >= 0) s += w6[b + 2] * dst[a2];
+      const a4 = n4[k]; if (a4 >= 0) s += w6[b + 4] * dst[a4];
+      dst[k] = s * invD[k];
+    }
+    for (let k = m - 1; k >= 0; k--) {
+      const b = k * 6;
+      let s = dst[k] * diag[k];
+      const a1 = n1[k]; if (a1 >= 0) s += w6[b + 1] * dst[a1];
+      const a3 = n3[k]; if (a3 >= 0) s += w6[b + 3] * dst[a3];
+      const a5 = n5[k]; if (a5 >= 0) s += w6[b + 5] * dst[a5];
+      dst[k] = s * invD[k];
+    }
+  };
+
+  const matVec = (src, dst) => {
+    for (let k = 0; k < m; k++) {
+      const b = k * 6;
+      let s = diag[k] * src[k];
+      const a0 = n0[k]; if (a0 >= 0) s -= w6[b] * src[a0];
+      const a1 = n1[k]; if (a1 >= 0) s -= w6[b + 1] * src[a1];
+      const a2 = n2[k]; if (a2 >= 0) s -= w6[b + 2] * src[a2];
+      const a3 = n3[k]; if (a3 >= 0) s -= w6[b + 3] * src[a3];
+      const a4 = n4[k]; if (a4 >= 0) s -= w6[b + 4] * src[a4];
+      const a5 = n5[k]; if (a5 >= 0) s -= w6[b + 5] * src[a5];
+      dst[k] = s;
+    }
+  };
+
+  const evalFlux = () => {
+    let qOut = 0.0, qIn = 0.0;
+    for (let i = 0; i < outIdx.length; i++) qOut += outG[i] * u[outIdx[i]];
+    for (let i = 0; i < inIdx.length; i++) qIn += inG[i] * (1.0 - u[inIdx[i]]);
+    const qMean = 0.5 * (qOut + qIn);
+    const mismatch = qMean > 1e-12 ? Math.abs(qIn - qOut) / qMean : 0.0;
+    return { qOut, qIn, qMean, mismatch };
+  };
+
+  let bNormSq = 0.0, rNormSq = 0.0;
+  matVec(u, Ap);
+  for (let k = 0; k < m; k++) {
+    bNormSq += rhs[k] * rhs[k];
+    const rk = rhs[k] - Ap[k];
+    r[k] = rk;
+    rNormSq += rk * rk;
+  }
+  bNormSq = Math.max(1e-24, bNormSq);
+
+  applySgsPrecond(r, zVec);
+  let rz = 0.0;
+  for (let k = 0; k < m; k++) { p[k] = zVec[k]; rz += r[k] * zVec[k]; }
+
+  let iters = 0;
+  let fluxStats = evalFlux();
+  for (let it = 1; it <= maxIter; it++) {
+    iters = it;
+    matVec(p, Ap);
+    let pAp = 0.0;
+    for (let k = 0; k < m; k++) pAp += p[k] * Ap[k];
+    if (Math.abs(pAp) < 1e-30) break;
+    const alpha = rz / pAp;
+    rNormSq = 0.0;
+    for (let k = 0; k < m; k++) {
+      u[k] += alpha * p[k];
+      const rk = r[k] - alpha * Ap[k];
+      r[k] = rk;
+      rNormSq += rk * rk;
+    }
+    if (it % 6 === 0 || Math.sqrt(rNormSq / bNormSq) <= relResTol) {
+      fluxStats = evalFlux();
+      if (fluxStats.mismatch <= fluxBalTol && Math.sqrt(rNormSq / bNormSq) <= relResTol * 10.0) break;
+    }
+    applySgsPrecond(r, zVec);
+    let rzNew = 0.0;
+    for (let k = 0; k < m; k++) rzNew += r[k] * zVec[k];
+    if (Math.abs(rz) < 1e-30) break;
+    const beta = rzNew / rz;
+    rz = rzNew;
+    for (let k = 0; k < m; k++) p[k] = zVec[k] + beta * p[k];
+  }
+  fluxStats = evalFlux();
+  return { iters, fluxStats };
+}
+
 export function solveAxisLaplacePCG(phase, nz, ny, nx, axis = "z", {
-  cbdDiffusivity = 0.18,
+  cbdDiffusivity = 0.0,
   wantFields = false,
-  fluxBalTol = 2.0e-3,
-  maxIter = 240,
+  fluxBalTol = 1.0e-3,
+  relResTol = 1.0e-6,
+  maxIter = 1200,
   _noMg = false
 } = {}) {
   const nTot = nz * ny * nx;
   const xyStride = ny * nx;
-  const dCell = new Float32Array(nTot);
+  const dCell = new Float64Array(nTot);
   let poreCount = 0;
   let cbdCount = 0;
   let condCbdCount = 0;
@@ -148,6 +312,7 @@ export function solveAxisLaplacePCG(phase, nz, ny, nx, axis = "z", {
     };
   }
 
+  // Strict 6-connected percolation BFS from outlet (0) and inlet (nAx - 1)
   const reachOut = new Uint8Array(nTot);
   const reachIn = new Uint8Array(nTot);
   const queue = new Int32Array(nTot);
@@ -196,12 +361,11 @@ export function solveAxisLaplacePCG(phase, nz, ny, nx, axis = "z", {
 
   let openPoreVox = 0;
   let activeCount = 0;
-  const activeMask = new Uint8Array(nTot);
+  const dofMap = new Int32Array(nTot).fill(-1);
   for (let i = 0; i < nTot; i++) {
     if (phase[i] === 0 && (reachOut[i] || reachIn[i])) openPoreVox++;
     if (dCell[i] > 0.0 && reachOut[i] && reachIn[i]) {
-      activeMask[i] = 1;
-      activeCount++;
+      dofMap[i] = activeCount++;
     } else {
       dCell[i] = 0.0;
     }
@@ -220,143 +384,109 @@ export function solveAxisLaplacePCG(phase, nz, ny, nx, axis = "z", {
     };
   }
 
-  const pz = nz + 2, py = ny + 2, px = nx + 2;
-  const pxy = py * px;
-  const pTot = pz * pxy;
-  const u = new Float32Array(pTot);
+  const m = activeCount;
+  const isBinary = condCbdCount === 0;
+  const n0 = new Int32Array(m), n1 = new Int32Array(m);
+  const n2 = new Int32Array(m), n3 = new Int32Array(m);
+  const n4 = new Int32Array(m), n5 = new Int32Array(m);
+  const diag = new Float64Array(m);
+  const invD = new Float64Array(m);
+  const rhs = new Float64Array(m);
+  const u = new Float64Array(m + 1);
+  const w6 = isBinary ? null : new Float64Array(m * 6);
 
-  if (axis === "z") {
-    for (let y = 1; y <= ny; y++) for (let x = 1; x <= nx; x++) u[(nz + 1) * pxy + y * px + x] = 1.0;
-  } else if (axis === "y") {
-    for (let z = 1; z <= nz; z++) for (let x = 1; x <= nx; x++) u[z * pxy + (ny + 1) * px + x] = 1.0;
-  } else {
-    for (let z = 1; z <= nz; z++) for (let y = 1; y <= ny; y++) u[z * pxy + y * px + (nx + 1)] = 1.0;
-  }
-
-  const outPadIdx = new Int32Array(Math.ceil(nTot / nAx));
-  const outWallG = new Float32Array(Math.ceil(nTot / nAx));
-  const inPadIdx = new Int32Array(Math.ceil(nTot / nAx));
-  const inWallG = new Float32Array(Math.ceil(nTot / nAx));
+  const maxBnd = Math.ceil(nTot / nAx);
+  const outTmp = new Int32Array(maxBnd);
+  const inTmp = new Int32Array(maxBnd);
+  const outGTmp = isBinary ? null : new Float64Array(maxBnd);
+  const inGTmp = isBinary ? null : new Float64Array(maxBnd);
   let nOutBnd = 0, nInBnd = 0;
 
-  const isBinary = condCbdCount === 0;
-  const padAct = isBinary ? new Uint8Array(pTot) : null;
-  const invDiag = isBinary ? new Float32Array(pTot) : null;
-  const dofPadIdx = isBinary ? null : new Int32Array(activeCount);
-  const packedW = isBinary ? null : new Float32Array(activeCount * 7);
-
-  for (let z = 0; z < nz; z++) {
-    for (let y = 0; y < ny; y++) {
-      for (let x = 0; x < nx; x++) {
-        const i = z * xyStride + y * nx + x;
-        if (!activeMask[i]) continue;
-        const p = (z + 1) * pxy + (y + 1) * px + (x + 1);
-        const c = axis === "z" ? z : (axis === "y" ? y : x);
-        u[p] = (c + 0.5) / nAx;
-        if (isBinary) padAct[p] = 1;
-      }
-    }
-  }
-
-  let kAct = 0;
-  for (let z = 0; z < nz; z++) {
-    for (let y = 0; y < ny; y++) {
-      for (let x = 0; x < nx; x++) {
-        const i = z * xyStride + y * nx + x;
-        if (!activeMask[i]) continue;
-        const di = dCell[i];
-        const p = (z + 1) * pxy + (y + 1) * px + (x + 1);
-        const c = axis === "z" ? z : (axis === "y" ? y : x);
-
-        const harm = (cond, ni) => (cond && activeMask[ni]) ? (2.0 * di * dCell[ni]) / (di + dCell[ni]) : 0.0;
-        let wz0 = harm(z > 0, i - xyStride);
-        let wz1 = harm(z + 1 < nz, i + xyStride);
-        let wy0 = harm(y > 0, i - nx);
-        let wy1 = harm(y + 1 < ny, i + nx);
-        let wx0 = harm(x > 0, i - 1);
-        let wx1 = harm(x + 1 < nx, i + 1);
-
-        if (c === 0) {
-          const gw = 2.0 * di;
-          if (axis === "z") { wz0 = gw; if (isBinary) padAct[p - pxy] = 2; }
-          else if (axis === "y") { wy0 = gw; if (isBinary) padAct[p - px] = 2; }
-          else { wx0 = gw; if (isBinary) padAct[p - 1] = 2; }
-          outPadIdx[nOutBnd] = p; outWallG[nOutBnd++] = gw;
-        }
-        if (c === nAx - 1) {
-          const gw = 2.0 * di;
-          if (axis === "z") { wz1 = gw; if (isBinary) padAct[p + pxy] = 2; }
-          else if (axis === "y") { wy1 = gw; if (isBinary) padAct[p + px] = 2; }
-          else { wx1 = gw; if (isBinary) padAct[p + 1] = 2; }
-          inPadIdx[nInBnd] = p; inWallG[nInBnd++] = gw;
-        }
-
-        const dSum = wz0 + wz1 + wy0 + wy1 + wx0 + wx1;
-        const invD = dSum > 1e-12 ? 1.0 / dSum : 0.0;
-        if (isBinary) {
-          invDiag[p] = invD;
-        } else {
-          dofPadIdx[kAct] = p;
-          const o = kAct * 7;
-          packedW[o] = wz0; packedW[o + 1] = wz1;
-          packedW[o + 2] = wy0; packedW[o + 3] = wy1;
-          packedW[o + 4] = wx0; packedW[o + 5] = wx1;
-          packedW[o + 6] = invD;
-          kAct++;
-        }
-      }
-    }
-  }
-
-  const isMultigridEligible = (!_noMg && nz >= 48 && ny >= 48 && nx >= 48);
-  if (isMultigridEligible) {
-    // 2-Level Geometric Multigrid: solve 2x-coarsened grid (~12 ms) to resolve global low-frequency mode,
-    // then prolongate onto fine grid so 56 fine-grid sweeps achieve <0.1% global flux balance in ~140 ms!
+  // Optional 2-level coarse-grid warm start (does NOT cap fine PCG iterations!)
+  let coarsePhi = null;
+  let chz = 0, chy = 0, chx = 0, cxy = 0;
+  if (!_noMg && nz >= 40 && ny >= 40 && nx >= 40) {
     const coarse = poolPhase2x(phase, nz, ny, nx);
     const cRes = solveAxisLaplacePCG(coarse.phase, coarse.nz, coarse.ny, coarse.nx, axis, {
       cbdDiffusivity,
       wantFields: true,
       fluxBalTol: 1.5e-3,
-      maxIter: 140,
+      relResTol: 1.0e-5,
+      maxIter: 400,
       _noMg: true
     });
-    if (cRes.phi) {
-      const chz = coarse.nz, chy = coarse.ny, chx = coarse.nx;
-      const cxy = chy * chx;
-      for (let z = 0; z < nz; z++) {
-        const cz = Math.min(chz - 1, z >> 1);
-        for (let y = 0; y < ny; y++) {
-          const cy = Math.min(chy - 1, y >> 1);
-          for (let x = 0; x < nx; x++) {
-            const i = z * xyStride + y * nx + x;
-            if (!activeMask[i]) continue;
-            const cx = Math.min(chx - 1, x >> 1);
-            const cv = cRes.phi[cz * cxy + cy * chx + cx];
-            if (cv > 0.0) {
-              u[(z + 1) * pxy + (y + 1) * px + (x + 1)] = cv;
-            }
-          }
-        }
-      }
-      maxIter = Math.min(maxIter, 64);
+    if (cRes.phi && cRes.dEff > 1e-5) {
+      coarsePhi = cRes.phi;
+      chz = coarse.nz; chy = coarse.ny; chx = coarse.nx; cxy = chy * chx;
     }
   }
 
-  const evalBoundaryFluxes = () => {
-    let qOut = 0.0, qIn = 0.0;
-    for (let k = 0; k < nOutBnd; k++) qOut += outWallG[k] * u[outPadIdx[k]];
-    for (let k = 0; k < nInBnd; k++) qIn += inWallG[k] * (1.0 - u[inPadIdx[k]]);
-    const qMean = 0.5 * (qOut + qIn);
-    const mismatch = qMean > 1e-12 ? Math.abs(qIn - qOut) / qMean : 0.0;
-    return { qOut, qIn, qMean, mismatch };
-  };
+  for (let z = 0; z < nz; z++) {
+    for (let y = 0; y < ny; y++) {
+      for (let x = 0; x < nx; x++) {
+        const i = z * xyStride + y * nx + x;
+        const k = dofMap[i];
+        if (k < 0) continue;
+        const di = dCell[i];
+        const c = axis === "z" ? z : (axis === "y" ? y : x);
 
-  const rhoJ = Math.cos(Math.PI / Math.max(8, nAx));
-  const omegaOpt = isMultigridEligible ? 1.66 : Math.min(1.88, 2.0 / (1.0 + Math.sqrt(Math.max(1e-4, 1.0 - rhoJ * rhoJ))));
+        let uInit = (c + 0.5) / nAx;
+        if (coarsePhi) {
+          const cv = coarsePhi[Math.min(chz - 1, z >> 1) * cxy + Math.min(chy - 1, y >> 1) * chx + Math.min(chx - 1, x >> 1)];
+          if (cv > 0.0) uInit = cv;
+        }
+        u[k] = uInit;
 
+        const a0 = z > 0 ? dofMap[i - xyStride] : -1;
+        const a1 = z + 1 < nz ? dofMap[i + xyStride] : -1;
+        const a2 = y > 0 ? dofMap[i - nx] : -1;
+        const a3 = y + 1 < ny ? dofMap[i + nx] : -1;
+        const a4 = x > 0 ? dofMap[i - 1] : -1;
+        const a5 = x + 1 < nx ? dofMap[i + 1] : -1;
+
+        let dSum = 0.0;
+        if (isBinary) {
+          n0[k] = a0 >= 0 ? a0 : m;
+          n1[k] = a1 >= 0 ? a1 : m;
+          n2[k] = a2 >= 0 ? a2 : m;
+          n3[k] = a3 >= 0 ? a3 : m;
+          n4[k] = a4 >= 0 ? a4 : m;
+          n5[k] = a5 >= 0 ? a5 : m;
+          if (a0 >= 0) dSum += 1.0;
+          if (a1 >= 0) dSum += 1.0;
+          if (a2 >= 0) dSum += 1.0;
+          if (a3 >= 0) dSum += 1.0;
+          if (a4 >= 0) dSum += 1.0;
+          if (a5 >= 0) dSum += 1.0;
+          if (c === 0) { dSum += 2.0; outTmp[nOutBnd++] = k; }
+          if (c === nAx - 1) { dSum += 2.0; rhs[k] += 2.0; inTmp[nInBnd++] = k; }
+        } else {
+          n0[k] = a0; n1[k] = a1; n2[k] = a2; n3[k] = a3; n4[k] = a4; n5[k] = a5;
+          const b = k * 6;
+          const harm = (nk, ni) => nk >= 0 ? (2.0 * di * dCell[ni]) / (di + dCell[ni]) : 0.0;
+          const wz0 = harm(a0, i - xyStride), wz1 = harm(a1, i + xyStride);
+          const wy0 = harm(a2, i - nx),       wy1 = harm(a3, i + nx);
+          const wx0 = harm(a4, i - 1),        wx1 = harm(a5, i + 1);
+          w6[b] = wz0; w6[b + 1] = wz1; w6[b + 2] = wy0; w6[b + 3] = wy1; w6[b + 4] = wx0; w6[b + 5] = wx1;
+          dSum = wz0 + wz1 + wy0 + wy1 + wx0 + wx1;
+          if (c === 0) { const gw = 2.0 * di; dSum += gw; outTmp[nOutBnd] = k; outGTmp[nOutBnd++] = gw; }
+          if (c === nAx - 1) { const gw = 2.0 * di; dSum += gw; rhs[k] += gw; inTmp[nInBnd] = k; inGTmp[nInBnd++] = gw; }
+        }
+        diag[k] = dSum;
+        invD[k] = dSum > 1e-15 ? 1.0 / dSum : 0.0;
+      }
+    }
+  }
+
+  const outIdx = outTmp.subarray(0, nOutBnd);
+  const inIdx = inTmp.subarray(0, nInBnd);
   const { iters, fluxStats } = isBinary
-    ? sweepBinaryMonomorphic(u, padAct, invDiag, nz, ny, nx, pxy, px, maxIter, omegaOpt, evalBoundaryFluxes, fluxBalTol)
-    : sweepWeightedMonomorphic(u, dofPadIdx, packedW, kAct, pxy, px, maxIter, omegaOpt, evalBoundaryFluxes, fluxBalTol);
+    ? runSgsPcgBinary(u, rhs, n0, n1, n2, n3, n4, n5, diag, invD, outIdx, inIdx, m, { fluxBalTol, relResTol, maxIter })
+    : runSgsPcgWeighted(
+      u, rhs, n0, n1, n2, n3, n4, n5, w6, diag, invD,
+      outIdx, outGTmp.subarray(0, nOutBnd), inIdx, inGTmp.subarray(0, nInBnd), m,
+      { fluxBalTol, relResTol, maxIter }
+    );
 
   const crossArea = nTot / nAx;
   const dEff = Math.max(0.0, Math.min(1.0, (fluxStats.qMean * nAx) / crossArea));
@@ -372,14 +502,9 @@ export function solveAxisLaplacePCG(phase, nz, ny, nx, axis = "z", {
   }
 
   const phi = new Float32Array(nTot);
-  for (let z = 0; z < nz; z++) {
-    for (let y = 0; y < ny; y++) {
-      const pBase = (z + 1) * pxy + (y + 1) * px + 1;
-      const iBase = z * xyStride + y * nx;
-      for (let x = 0; x < nx; x++) {
-        if (activeMask[iBase + x]) phi[iBase + x] = Math.max(0.0, Math.min(1.0, u[pBase + x]));
-      }
-    }
+  for (let i = 0; i < nTot; i++) {
+    const k = dofMap[i];
+    if (k >= 0) phi[i] = Math.max(0.0, Math.min(1.0, u[k]));
   }
 
   const flux = new Float32Array(nTot);
@@ -394,16 +519,16 @@ export function solveAxisLaplacePCG(phase, nz, ny, nx, axis = "z", {
       for (let x = 0; x < nx; x++) {
         const idx = z * xyStride + y * nx + x;
         if (phase[idx] === 0) pInSlice++;
-        if (!activeMask[idx]) continue;
+        if (dofMap[idx] < 0) continue;
         const di = dCell[idx];
-        const pc = phi[idx];
+        const pc = u[dofMap[idx]];
 
         const faceFlux = (hasLo, loIdx, isFlowLo, hasHi, hiIdx, isFlowHi) => {
           let jLo = 0.0, jHi = 0.0;
           if (isFlowLo) jLo = di * pc * 2.0;
-          else if (hasLo && activeMask[loIdx]) jLo = ((2.0 * di * dCell[loIdx]) / (di + dCell[loIdx])) * (pc - phi[loIdx]);
+          else if (hasLo && dofMap[loIdx] >= 0) jLo = ((2.0 * di * dCell[loIdx]) / (di + dCell[loIdx])) * (pc - u[dofMap[loIdx]]);
           if (isFlowHi) jHi = di * (1.0 - pc) * 2.0;
-          else if (hasHi && activeMask[hiIdx]) jHi = ((2.0 * di * dCell[hiIdx]) / (di + dCell[hiIdx])) * (phi[hiIdx] - pc);
+          else if (hasHi && dofMap[hiIdx] >= 0) jHi = ((2.0 * di * dCell[hiIdx]) / (di + dCell[hiIdx])) * (u[dofMap[hiIdx]] - pc);
           return (0.5 * (jLo + jHi)) / gradMacro;
         };
 
@@ -425,161 +550,37 @@ export function solveAxisLaplacePCG(phase, nz, ny, nx, axis = "z", {
   };
 }
 
-function jobDisableMg(_wantFields, nz) {
-  return nz < 48;
-}
-
+/**
+ * Unified `6-Connected` Solid-Phase Conduction Solver (`phase > 0` -> inverted to `0` for `solveAxisLaplacePCG`).
+ * Matches the finite-volume 6-face stencil (`A_corner = 0`) used for electrolyte diffusion and cluster analysis.
+ */
 export function solveSolidBackbonePCG(phase, nz, ny, nx) {
   const nTot = nz * ny * nx;
-  const xy = ny * nx;
+  const invPhase = new Uint8Array(nTot);
   let solidCount = 0;
-  for (let i = 0; i < nTot; i++) if (phase[i] > 0) solidCount++;
-  if (solidCount === 0) return { sigmaZ: 0.0, bridged: false };
-
-  const pz = nz + 2, py = ny + 2, px = nx + 2;
-  const pxy = py * px;
-  const pTot = pz * pxy;
-  const padSolid = new Uint8Array(pTot);
-
-  for (let z = 0; z < nz; z++) {
-    for (let y = 0; y < ny; y++) {
-      const iBase = z * xy + y * nx;
-      const pBase = (z + 1) * pxy + (y + 1) * px + 1;
-      for (let x = 0; x < nx; x++) {
-        if (phase[iBase + x] > 0) padSolid[pBase + x] = 1;
-      }
+  for (let i = 0; i < nTot; i++) {
+    if (phase[i] > 0) {
+      invPhase[i] = 0; // conducting solid mapped to phase 0
+      solidCount++;
+    } else {
+      invPhase[i] = 1; // insulating pore
     }
   }
-
-  const off26 = new Int32Array(26);
-  const w26 = new Float32Array(26);
-  let k26 = 0;
-  let zWeightNorm = 0.0;
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        if (dz === 0 && dy === 0 && dx === 0) continue;
-        off26[k26] = dz * pxy + dy * px + dx;
-        const w = 1.0 / Math.sqrt(dz * dz + dy * dy + dx * dx);
-        w26[k26] = w;
-        if (dz === 1) zWeightNorm += w;
-        k26++;
-      }
-    }
-  }
-
-  const reachBot = new Uint8Array(pTot);
-  const reachTop = new Uint8Array(pTot);
-  const queue = new Int32Array(solidCount + 8);
-  const bfs = (zPad, mark) => {
-    let qh = 0, qt = 0;
-    for (let y = 1; y <= ny; y++) {
-      for (let x = 1; x <= nx; x++) {
-        const p = zPad * pxy + y * px + x;
-        if (padSolid[p]) { mark[p] = 1; queue[qt++] = p; }
-      }
-    }
-    while (qh < qt) {
-      const cur = queue[qh++];
-      for (let k = 0; k < 26; k++) {
-        const np = cur + off26[k];
-        if (padSolid[np] && !mark[np]) { mark[np] = 1; queue[qt++] = np; }
-      }
-    }
+  if (solidCount === 0) return { sigmaZ: 0.0, bridged: false, fluxMismatch: 0.0 };
+  const res = solveAxisLaplacePCG(invPhase, nz, ny, nx, "z", {
+    cbdDiffusivity: 0.0,
+    wantFields: false,
+    fluxBalTol: 1.5e-3,
+    maxIter: 900
+  });
+  return {
+    sigmaZ: res.dEff,
+    bridged: res.dEff > 1e-6,
+    fluxMismatch: res.fluxMismatch
   };
-  bfs(1, reachBot);
-  bfs(nz, reachTop);
-
-  let bridged = false;
-  for (let y = 1; y <= ny && !bridged; y++) {
-    for (let x = 1; x <= nx; x++) {
-      const p = nz * pxy + y * px + x;
-      if (padSolid[p] && reachBot[p]) { bridged = true; break; }
-    }
-  }
-  if (!bridged) return { sigmaZ: 0.0, bridged: false };
-
-  const actSolid = new Uint8Array(pTot);
-  const u = new Float32Array(pTot);
-  const intList = new Int32Array(solidCount);
-  let nInt = 0;
-
-  for (let z = 1; z <= nz; z++) {
-    for (let y = 1; y <= ny; y++) {
-      for (let x = 1; x <= nx; x++) {
-        const p = z * pxy + y * px + x;
-        if (padSolid[p] && reachBot[p] && reachTop[p]) {
-          actSolid[p] = 1;
-          u[p] = (z - 1) / Math.max(1, nz - 1);
-          if (z > 1 && z < nz) intList[nInt++] = p;
-        }
-      }
-    }
-  }
-
-  // Prebuild compact CSR of ONLY active solid neighbours (~5-9 per solid voxel instead of 26!)
-  const rowPtr = new Int32Array(nInt + 1);
-  const colPad = new Int32Array(nInt * 26);
-  const edgeW = new Float32Array(nInt * 26);
-  const invDiag = new Float32Array(nInt);
-  let nnz = 0;
-  for (let idx = 0; idx < nInt; idx++) {
-    rowPtr[idx] = nnz;
-    const p = intList[idx];
-    let dSum = 0.0;
-    for (let k = 0; k < 26; k++) {
-      const np = p + off26[k];
-      if (actSolid[np]) {
-        colPad[nnz] = np;
-        edgeW[nnz] = w26[k];
-        dSum += w26[k];
-        nnz++;
-      }
-    }
-    invDiag[idx] = dSum > 1e-12 ? 1.0 / dSum : 0.0;
-  }
-  rowPtr[nInt] = nnz;
-
-  const omega = 1.74;
-  for (let it = 0; it < 85; it++) {
-    for (let idx = 0; idx < nInt; idx++) {
-      const p = intList[idx];
-      let s = 0.0;
-      const eEnd = rowPtr[idx + 1];
-      for (let e = rowPtr[idx]; e < eEnd; e++) s += edgeW[e] * u[colPad[e]];
-      u[p] += omega * (s * invDiag[idx] - u[p]);
-    }
-  }
-
-  let qBot = 0.0, qTop = 0.0;
-  for (let y = 1; y <= ny; y++) {
-    for (let x = 1; x <= nx; x++) {
-      const pBot = 1 * pxy + y * px + x;
-      if (actSolid[pBot]) {
-        for (let k = 0; k < 26; k++) {
-          if (off26[k] >= pxy - px - 1 && off26[k] <= pxy + px + 1) {
-            const np = pBot + off26[k];
-            if (actSolid[np]) qBot += w26[k] * u[np];
-          }
-        }
-      }
-      const pTop = nz * pxy + y * px + x;
-      if (actSolid[pTop]) {
-        for (let k = 0; k < 26; k++) {
-          if (off26[k] >= -pxy - px - 1 && off26[k] <= -pxy + px + 1) {
-            const np = pTop + off26[k];
-            if (actSolid[np]) qTop += w26[k] * (1.0 - u[np]);
-          }
-        }
-      }
-    }
-  }
-  const qMean = 0.5 * (qBot + qTop);
-  const sigmaZ = Math.max(0.0, Math.min(1.0, (qMean * Math.max(1, nz - 1)) / (xy * zWeightNorm)));
-  return { sigmaZ, bridged: sigmaZ > 1e-6 };
 }
 
-export function computeSpecificSurfaceAreaAndBottleneck(phase, flux, nz, ny, nx, voxUm) {
+export function computeSpecificSurfaceAreaAndBottleneck(phase, flux, nz, ny, nx, voxUm, _cbdDiff = 0.0, sdf = null) {
   const xy = ny * nx;
   const nTot = nz * ny * nx;
   let faces = 0;
@@ -593,7 +594,9 @@ export function computeSpecificSurfaceAreaAndBottleneck(phase, flux, nz, ny, nx,
       }
     }
   }
-  const ssaInvUm = (0.6667 * faces) / Math.max(1e-6, nTot * voxUm);
+  const ssaVoxelInvUm = (0.6667 * faces) / Math.max(1e-6, nTot * voxUm);
+  const { ssaMeshInvUm, areaUm2 } = computeMarchingCubesSsa(phase, nz, ny, nx, voxUm, sdf);
+  const ssaInvUm = ssaMeshInvUm > 0 ? ssaMeshInvUm : ssaVoxelInvUm;
 
   const wz = Math.min(nz, Math.max(8, Math.round(nz * 0.25)));
   const wy = Math.min(ny, Math.max(8, Math.round(ny * 0.25)));
@@ -649,5 +652,5 @@ export function computeSpecificSurfaceAreaAndBottleneck(phase, flux, nz, ny, nx,
     }
   }
 
-  return { ssaInvUm, zoomRoi: bestBox };
+  return { ssaInvUm, ssaMeshInvUm, ssaVoxelInvUm, meshAreaUm2: areaUm2, zoomRoi: bestBox };
 }
