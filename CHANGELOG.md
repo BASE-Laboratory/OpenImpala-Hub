@@ -1,5 +1,11 @@
 # Changelog
 
+## `v0.7.1` — 2026-12-03
+
+### GPU WebGL2 Full 3D Volumetric Ray-Casting & Continuous 3D Flux Field
+- **Full 3D Volumetric Display Toggle (`Surface` vs `Full volume`):** Keeps fast Marching Cubes surface extraction as the default while adding 1-click WebGL2 `THREE.Data3DTexture` + `GLSL3` Beer–Lambert volumetric ray-marching across all 3D modes (`Threshold & τ(T)` with `Thresholded`, `Full X-ray`, and `MIP` transfer modes; `Solid & binder`; `Pore & void clusters`; and `3D stress σ_vM`), honoring dual-ended `X/Y/Z` clip boxes, cylindrical `r/R` rim masking, and both perspective & orthographic cameras.
+- **Continuous 3D Diffusive Flux Field (`Streamlines` | `Full flux field` | `Field + lines`):** Added full 3D volumetric `|J / J₀|` flux rendering with interactive `Low-flux cutoff` (`0–80%`) and Fresnel smoked-glass solid silhouettes, optionally overlaid with `RT0` `-D∇φ` streamline tubes.
+
 ## `v0.7.0` — 2026-12-03
 
 ### Headline 3D Threshold $\rightarrow \tau(T)$ Certification & WebGL Workbench

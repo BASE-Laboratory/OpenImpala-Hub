@@ -1,19 +1,14 @@
 /**
- * Hardware-Accelerated WebGL (`three.js` + `OrbitControls`) Scientific 3D Workbench Renderer
- * with Automatic Software Fallback (`render3d_fallback.js`).
+ * Hardware-Accelerated WebGL2 (`three.js` + `OrbitControls` + `Data3DTexture` `GLSL3`)
+ * Scientific 3D Workbench Renderer with Automatic Software Fallback (`render3d_fallback.js`).
  *
- * Implements:
- * 1. Headline 3D Threshold -> τ(T) Certification Explorer (real-time Marching Cubes surface,
- *    cylindrical `r/R` rim masking, dual-ended `X/Y/Z` GPU clip planes, and open interior void walls,
- *    building directly on Ali Humza Butt's MSc dissertation *The Battery Explorer*, 2026).
- * 2. Dual-phase `Solid & binder` surface mesh with two-sided studio lighting & instant opacity.
- * 3. Converged 3D diffusive flux `RT0` streamlines (`-D∇φ` tubes colored by `|J / J₀|` in `Viridis`)
- *    + peak-throat focus framing inside the full-domain solution.
- * 4. 3-Category `6-connected` Pore & Defect Cluster visualization separating `Through-connected`,
- *    `Boundary-truncated` (ROI-cut), and `Enclosed internal voids` (`Magma` `log10(µm³)`).
- * 5. Validated `SMS` staggered-MAC von Mises stress (`σ_vM` in `MPa`, `Inferno` colormap).
- * 6. Synced 2D `Explore` slice plane overlay, corner `X/Y/Z` orientation triad, calibrated colorbars,
- *    empty-clip/threshold diagnostic banners, `2× PNG` snapshot, and binary `.STL` (`µm`) export.
+ * Supports dual display representations across calibrated `[Lx, Ly, Lz] µm` domains:
+ * - `repr3d === "surface"` (default, fast): Marching Cubes triangulated surfaces & `.STL` export.
+ * - `repr3d === "volume"`: Direct GPU 3D-texture Beer–Lambert / MIP volumetric ray-marching
+ *   honoring dual-ended `X/Y/Z` clip boxes, cylindrical `r/R` rim cutoff, and `Ortho` / `Persp` cameras.
+ * - In `mode3d === "flux"`, supports `fluxDisplay`:
+ *   `"streamlines"` (discrete `RT0` `-D∇φ` tubes), `"field"` (full 3D volumetric `|J/J₀|` field +
+ *   low-flux cutoff + smoked-glass solid silhouette), or `"both"` (3D flux field + streamlines).
  */
 
 import * as THREE from "./vendor/three.module.min.js";
@@ -26,8 +21,8 @@ import {
   CLUSTER_THROUGH,
   CLUSTER_BOUNDARY_TRUNCATED,
   CLUSTER_ENCLOSED_VOID
-} from "./marching_cubes.js?v=0.7.0";
-import { renderVolume3D as renderVolume3DFallback } from "./render3d_fallback.js?v=0.7.0";
+} from "./marching_cubes.js?v=0.7.1";
+import { renderVolume3D as renderVolume3DFallback } from "./render3d_fallback.js?v=0.7.1";
 
 // Perceptually uniform scientific palettes (Viridis, Inferno, Magma — Crameri / MPL)
 const VIRIDIS_STOPS = [
@@ -53,6 +48,281 @@ const MAGMA_STOPS = [
   [0.973, 0.533, 0.380],
   [0.988, 0.953, 0.745]
 ];
+
+const VOLUME_VERT_GLSL3 = /* glsl */ `
+out vec3 vWorldPos;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const VOLUME_FRAG_GLSL3 = /* glsl */ `
+precision highp float;
+precision highp sampler3D;
+
+in vec3 vWorldPos;
+out vec4 fragColor;
+
+uniform sampler3D uVolTex;
+uniform vec3 uDomainSize;
+uniform vec3 uTexDim;
+uniform vec3 uClipMin;
+uniform vec3 uClipMax;
+uniform vec3 uCamPos;
+uniform vec3 uCamDir;
+uniform int uIsOrtho;
+uniform int uVolMode;      // 0: threshold XCT, 1: solid/binder, 2: flux field, 3: pore clusters, 4: SMS stress
+uniform int uVolStyle;     // 0: windowed threshold, 1: full X-ray attenuation, 2: MIP
+uniform float uThrNorm;
+uniform float uBandNorm;
+uniform int uInvert;
+uniform float uOpacity;
+uniform float uGhostOpacity;
+uniform float uFluxCutoff;
+uniform int uShowThrough;
+uniform int uShowBoundary;
+uniform int uUseRim;
+uniform vec2 uCircleCenter;
+uniform float uRimRadSq;
+uniform float uRefStep;
+
+vec3 palViridis(float t) {
+  float u = clamp(t, 0.0, 1.0) * 4.0;
+  int idx = min(3, int(floor(u)));
+  float f = u - float(idx);
+  vec3 c0 = idx == 0 ? vec3(0.267, 0.005, 0.329) : (idx == 1 ? vec3(0.230, 0.322, 0.546) : (idx == 2 ? vec3(0.128, 0.567, 0.551) : vec3(0.369, 0.789, 0.383)));
+  vec3 c1 = idx == 0 ? vec3(0.230, 0.322, 0.546) : (idx == 1 ? vec3(0.128, 0.567, 0.551) : (idx == 2 ? vec3(0.369, 0.789, 0.383) : vec3(0.993, 0.906, 0.144)));
+  return mix(c0, c1, f);
+}
+
+vec3 palInferno(float t) {
+  float u = clamp(t, 0.0, 1.0) * 4.0;
+  int idx = min(3, int(floor(u)));
+  float f = u - float(idx);
+  vec3 c0 = idx == 0 ? vec3(0.080, 0.044, 0.212) : (idx == 1 ? vec3(0.388, 0.082, 0.431) : (idx == 2 ? vec3(0.735, 0.216, 0.330) : vec3(0.965, 0.553, 0.149)));
+  vec3 c1 = idx == 0 ? vec3(0.388, 0.082, 0.431) : (idx == 1 ? vec3(0.735, 0.216, 0.330) : (idx == 2 ? vec3(0.965, 0.553, 0.149) : vec3(0.988, 0.998, 0.645)));
+  return mix(c0, c1, f);
+}
+
+vec3 palMagma(float t) {
+  float u = clamp(t, 0.0, 1.0) * 4.0;
+  int idx = min(3, int(floor(u)));
+  float f = u - float(idx);
+  vec3 c0 = idx == 0 ? vec3(0.145, 0.071, 0.333) : (idx == 1 ? vec3(0.447, 0.122, 0.506) : (idx == 2 ? vec3(0.765, 0.235, 0.455) : vec3(0.973, 0.533, 0.380)));
+  vec3 c1 = idx == 0 ? vec3(0.447, 0.122, 0.506) : (idx == 1 ? vec3(0.765, 0.235, 0.455) : (idx == 2 ? vec3(0.973, 0.533, 0.380) : vec3(0.988, 0.953, 0.745)));
+  return mix(c0, c1, f);
+}
+
+vec3 sampleGradNormal(vec3 uvw, int chan) {
+  vec3 du = 1.0 / max(uTexDim, vec3(2.0));
+  float xp = chan == 1 ? texture(uVolTex, uvw + vec3(du.x, 0.0, 0.0)).g : texture(uVolTex, uvw + vec3(du.x, 0.0, 0.0)).r;
+  float xm = chan == 1 ? texture(uVolTex, uvw - vec3(du.x, 0.0, 0.0)).g : texture(uVolTex, uvw - vec3(du.x, 0.0, 0.0)).r;
+  float yp = chan == 1 ? texture(uVolTex, uvw + vec3(0.0, du.y, 0.0)).g : texture(uVolTex, uvw + vec3(0.0, du.y, 0.0)).r;
+  float ym = chan == 1 ? texture(uVolTex, uvw - vec3(0.0, du.y, 0.0)).g : texture(uVolTex, uvw - vec3(0.0, du.y, 0.0)).r;
+  float zp = chan == 1 ? texture(uVolTex, uvw + vec3(0.0, 0.0, du.z)).g : texture(uVolTex, uvw + vec3(0.0, 0.0, du.z)).r;
+  float zm = chan == 1 ? texture(uVolTex, uvw - vec3(0.0, 0.0, du.z)).g : texture(uVolTex, uvw - vec3(0.0, 0.0, du.z)).r;
+  vec3 g = vec3(xm - xp, ym - yp, zm - zp);
+  float gl = length(g);
+  return gl > 1e-4 ? (g / gl) : vec3(0.0, 0.0, 1.0);
+}
+
+float shadeLit(vec3 N, vec3 V) {
+  vec3 L1 = normalize(vec3(0.52, -0.62, 0.72));
+  vec3 L2 = normalize(vec3(-0.65, 0.58, -0.36));
+  float d1 = abs(dot(N, L1));
+  float d2 = max(0.0, dot(N, L2));
+  vec3 H = normalize(L1 + V);
+  float spec = pow(max(0.0, abs(dot(N, H))), 18.0) * 0.18;
+  return 0.42 + 0.48 * d1 + 0.16 * d2 + spec;
+}
+
+void main() {
+  float diag = length(uDomainSize);
+  vec3 rayDir;
+  vec3 rayOrigin;
+  if (uIsOrtho == 1) {
+    rayDir = normalize(uCamDir);
+    rayOrigin = vWorldPos - rayDir * (diag * 4.0);
+  } else {
+    vec3 diff = vWorldPos - uCamPos;
+    float dl = length(diff);
+    if (dl < 1e-6) discard;
+    rayDir = diff / dl;
+    rayOrigin = uCamPos;
+  }
+
+  vec3 safeDir = vec3(
+    abs(rayDir.x) < 1e-7 ? (rayDir.x >= 0.0 ? 1e-7 : -1e-7) : rayDir.x,
+    abs(rayDir.y) < 1e-7 ? (rayDir.y >= 0.0 ? 1e-7 : -1e-7) : rayDir.y,
+    abs(rayDir.z) < 1e-7 ? (rayDir.z >= 0.0 ? 1e-7 : -1e-7) : rayDir.z
+  );
+  vec3 invDir = 1.0 / safeDir;
+  vec3 t0s = (uClipMin - rayOrigin) * invDir;
+  vec3 t1s = (uClipMax - rayOrigin) * invDir;
+  vec3 tSm = min(t0s, t1s);
+  vec3 tBg = max(t0s, t1s);
+  float tNear = max(max(tSm.x, tSm.y), tSm.z);
+  float tFar = min(min(tBg.x, tBg.y), tBg.z);
+  if (uIsOrtho == 0) {
+    tNear = max(tNear, 0.0);
+  }
+  if (tFar <= tNear) discard;
+
+  float span = tFar - tNear;
+  float baseDt = max(uRefStep * 0.62, diag / 185.0);
+  int nSteps = clamp(int(ceil(span / baseDt)), 16, 224);
+  float dt = span / float(nSteps);
+  float stepRatio = dt / max(1e-4, uRefStep);
+
+  // Interleaved gradient noise ray-start jitter (eliminates wood-grain slicing rings)
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float t = tNear + jitter * dt;
+  vec3 V = -rayDir;
+
+  vec3 accumCol = vec3(0.0);
+  float accumAlpha = 0.0;
+  float mipMax = 0.0;
+  float mipRaw = 0.0;
+
+  for (int step = 0; step < 224; step++) {
+    if (step >= nSteps) break;
+    vec3 p = rayOrigin + t * rayDir;
+    t += dt;
+
+    if (uUseRim == 1) {
+      vec2 dxy = p.xy - uCircleCenter;
+      if (dot(dxy, dxy) > uRimRadSq) continue;
+    }
+
+    vec3 uvw = clamp(p / uDomainSize, vec3(0.001), vec3(0.999));
+
+    if (uVolMode == 0 && uVolStyle == 2) {
+      float rawS = texture(uVolTex, uvw).r;
+      float eff = uInvert == 1 ? (1.0 - rawS) : rawS;
+      if (eff > mipMax) {
+        mipMax = eff;
+        mipRaw = rawS;
+      }
+      continue;
+    }
+
+    vec3 sampleCol = vec3(0.0);
+    float sigma = 0.0;
+
+    if (uVolMode == 0) {
+      float s = texture(uVolTex, uvw).r;
+      if (uVolStyle == 1) {
+        // Full 3D X-ray greyscale attenuation cloud across [0..255]
+        float val = clamp((s - 0.06) / 0.90, 0.0, 1.0);
+        if (val > 0.02) {
+          vec3 N = sampleGradNormal(uvw, 0);
+          float lit = shadeLit(N, V);
+          vec3 baseGray = vec3(0.76, 0.83, 0.92) * (0.35 + 0.72 * s) * lit;
+          float inBand = 1.0 - smoothstep(uBandNorm * 0.75, uBandNorm * 1.25 + 0.006, abs(s - uThrNorm));
+          sampleCol = mix(baseGray, vec3(0.98, 0.76, 0.18) * lit, inBand * 0.55);
+          sigma = pow(val, 1.45) * 1.65 * uOpacity;
+        }
+      } else {
+        // Windowed 3D volume around live Threshold T (+ subtle raw X-ray context haze)
+        float signedD = uInvert == 1 ? (uThrNorm - s) : (s - uThrNorm);
+        if (signedD > -0.02) {
+          float w = smoothstep(-0.02, 0.035, signedD);
+          vec3 N = sampleGradNormal(uvw, 0);
+          float lit = shadeLit(N, V);
+          vec3 baseTint = uInvert == 1 ? vec3(0.28, 0.76, 0.96) : vec3(0.72, 0.80, 0.90);
+          vec3 litCol = baseTint * (0.52 + 0.52 * s) * lit;
+          float inBand = 1.0 - smoothstep(uBandNorm * 0.7, uBandNorm * 1.15 + 0.005, abs(s - uThrNorm));
+          sampleCol = mix(litCol, vec3(0.98, 0.75, 0.16) * lit, inBand * 0.45);
+          sigma = w * (1.8 + 2.4 * s) * uOpacity;
+        } else if (s > 0.14) {
+          sampleCol = vec3(0.45, 0.52, 0.62) * s;
+          sigma = (s - 0.14) * 0.08 * uOpacity;
+        }
+      }
+    } else if (uVolMode == 1) {
+      // Full 3D Voxel Solid & Binder Volume
+      vec4 tx = texture(uVolTex, uvw);
+      float tot = clamp(tx.r + tx.g, 0.0, 1.0);
+      if (tot > 0.06) {
+        vec3 N = sampleGradNormal(uvw, 0);
+        float lit = shadeLit(N, V);
+        float bFrac = tx.g / max(1e-4, tx.r + tx.g);
+        vec3 activeCol = vec3(0.60, 0.69, 0.80) * (0.72 + 0.32 * tx.b);
+        vec3 binderCol = vec3(0.88, 0.50, 0.08);
+        sampleCol = mix(activeCol, binderCol, bFrac) * lit;
+        sigma = tot * 3.4 * uOpacity;
+      }
+    } else if (uVolMode == 2) {
+      // Full 3D Diffusive Flux Field |J / J0| + Smoked-Glass Solid Silhouette
+      vec4 tx = texture(uVolTex, uvw);
+      if (tx.g < 0.48) {
+        float fNorm = tx.r;
+        if (fNorm > uFluxCutoff) {
+          float u = clamp((fNorm - uFluxCutoff) / max(0.05, 1.0 - uFluxCutoff), 0.0, 1.0);
+          sampleCol = palViridis(fNorm) * (0.88 + 0.30 * u);
+          sigma = (0.18 * u + 1.85 * u * u) * uOpacity;
+        }
+      } else if (uGhostOpacity > 0.015) {
+        vec3 N = sampleGradNormal(uvw, 1);
+        float fres = 0.35 + 0.65 * pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 1.4);
+        sampleCol = vec3(0.56, 0.65, 0.76) * fres;
+        sigma = tx.g * 0.65 * uGhostOpacity;
+      }
+    } else if (uVolMode == 3) {
+      // 3-Category Pore & Void Clusters (exact texelFetch prevents trilinear label bleeding!)
+      ivec3 ijk = ivec3(clamp(floor(uvw * uTexDim), vec3(0.0), uTexDim - 1.0));
+      vec4 tc = texelFetch(uVolTex, ijk, 0);
+      int cls = int(round(tc.r * 3.0));
+      if (cls == 3) {
+        sampleCol = palMagma(tc.g) * 1.08;
+        sigma = 3.2 * uOpacity;
+      } else if (cls == 2 && uShowBoundary == 1) {
+        sampleCol = vec3(0.96, 0.62, 0.05);
+        sigma = 0.95 * uOpacity;
+      } else if (cls == 1 && uShowThrough == 1) {
+        sampleCol = vec3(0.06, 0.65, 0.91);
+        sigma = 0.52 * uOpacity;
+      } else if (tc.b > 0.5 && uGhostOpacity > 0.015) {
+        sampleCol = vec3(0.50, 0.58, 0.68);
+        sigma = 0.38 * uGhostOpacity;
+      }
+    } else if (uVolMode == 4) {
+      // Full 3D SMS von Mises Stress Field sigma_vM [MPa]
+      vec4 tx = texture(uVolTex, uvw);
+      if (tx.g > 0.25) {
+        vec3 N = sampleGradNormal(uvw, 1);
+        float lit = 0.58 + 0.46 * shadeLit(N, V);
+        sampleCol = palInferno(tx.r) * lit;
+        sigma = tx.g * (0.28 + 2.65 * pow(tx.r, 1.35)) * uOpacity;
+      }
+    }
+
+    if (sigma > 1e-4) {
+      float stepAlpha = 1.0 - exp(-sigma * stepRatio);
+      accumCol += (1.0 - accumAlpha) * sampleCol * stepAlpha;
+      accumAlpha += (1.0 - accumAlpha) * stepAlpha;
+      if (accumAlpha > 0.985) break;
+    }
+  }
+
+  if (uVolMode == 0 && uVolStyle == 2) {
+    if (mipMax <= 0.02) discard;
+    float thrEff = uInvert == 1 ? (1.0 - uThrNorm) : uThrNorm;
+    vec3 gCol = vec3(mipRaw * 0.92, mipRaw * 0.95, mipRaw);
+    float above = smoothstep(thrEff - 0.02, thrEff + 0.04, mipMax);
+    vec3 hiCol = mix(vec3(0.32, 0.75, 0.98), vec3(0.99, 0.86, 0.32), clamp((mipMax - thrEff) / max(0.1, 1.0 - thrEff), 0.0, 1.0));
+    vec3 outMip = mix(gCol, hiCol, above * 0.62);
+    float aMip = clamp(pow(mipMax, 0.85) * 1.08 * uOpacity, 0.0, 0.98);
+    fragColor = vec4(outMip, aMip);
+    return;
+  }
+
+  if (accumAlpha <= 0.004) discard;
+  fragColor = vec4(accumCol / max(1e-5, accumAlpha), accumAlpha);
+}
+`;
 
 function samplePalette(stops, t, outRgb, offset = 0) {
   const u = Math.max(0.0, Math.min(1.0, t)) * (stops.length - 1);
@@ -99,11 +369,24 @@ function disposeObject3D(obj) {
   });
 }
 
+function computeFluxRobustMax(run) {
+  if (!run || !run.flux || !run.phase) return 1.8;
+  const poreVals = [];
+  const stride = Math.max(1, Math.floor(run.flux.length / 16000));
+  for (let i = 0; i < run.flux.length; i += stride) {
+    if (run.phase[i] === 0 && run.flux[i] > 1e-4) poreVals.push(run.flux[i]);
+  }
+  if (!poreVals.length) return 1.8;
+  poreVals.sort((a, b) => a - b);
+  return Math.max(1.0, poreVals[Math.floor(poreVals.length * 0.985)]);
+}
+
 class Scientific3DStage {
   constructor(glCanvas, hudCanvas) {
     this.glCanvas = glCanvas;
     this.hudCanvas = hudCanvas;
     this.webglOk = false;
+    this.webgl2Ok = false;
     this.renderer = null;
     this.scene = null;
     this.perspCam = null;
@@ -113,27 +396,37 @@ class Scientific3DStage {
     this.useOrtho = false;
 
     this.rootGroup = null;
+    this.volumeGroup = null;
     this.meshGroup = null;
     this.boxGroup = null;
     this.sliceGroup = null;
 
+    this.volMesh = null;
+    this.volMat = null;
+    this.volTex = null;
+    this.lastVolTexSig = "";
+    this.volMeta = { fMax: 1.8, sMax: 1.0, minLv: 0, maxLv: 2, keptEnclosedVox: 0, clusterSummary: null };
+
     this.clipPlanes = [
-      new THREE.Plane(new THREE.Vector3(1, 0, 0), 0),   // x >= xLo
-      new THREE.Plane(new THREE.Vector3(-1, 0, 0), 100),// x <= xHi
-      new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),   // y >= yLo
-      new THREE.Plane(new THREE.Vector3(0, -1, 0), 100),// y <= yHi
-      new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),   // z >= zLo
-      new THREE.Plane(new THREE.Vector3(0, 0, -1), 100) // z <= zHi
+      new THREE.Plane(new THREE.Vector3(1, 0, 0), 0),
+      new THREE.Plane(new THREE.Vector3(-1, 0, 0), 100),
+      new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
+      new THREE.Plane(new THREE.Vector3(0, -1, 0), 100),
+      new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+      new THREE.Plane(new THREE.Vector3(0, 0, -1), 100)
     ];
 
     this.lastMeshSignature = "";
     this.lastBoxSignature = "";
     this.lastSliceSignature = "";
     this.lastExportableIso = null;
-    this.lastDomainDimsUm = [100, 100, 100]; // [Lx, Ly, Lz]
+    this.lastRenderOpts = null;
+    this.lastDomainDimsUm = [100, 100, 100];
     this.lastStats = {
       triangleCount: 0,
       vertexCount: 0,
+      voxelCount: 0,
+      isVolumetric: false,
       ssaMeshInvUm: 0,
       emptyReason: null,
       colorbar: null,
@@ -156,10 +449,10 @@ class Scientific3DStage {
       });
       this.renderer.localClippingEnabled = true;
       this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      this.webgl2Ok = Boolean(this.renderer.capabilities?.isWebGL2);
 
       this.scene = new THREE.Scene();
 
-      // Z-up scientific coordinate system (Z = through-plane thickness, XY = in-plane)
       this.perspCam = new THREE.PerspectiveCamera(36, 1.35, 0.1, 50000);
       this.perspCam.up.set(0, 0, 1);
 
@@ -175,7 +468,6 @@ class Scientific3DStage {
       this.controls.panSpeed = 0.85;
       this.controls.zoomSpeed = 1.08;
 
-      // Balanced 3-point scientific studio lighting + hemisphere fill so internal void walls are clear
       const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.88);
       hemi.position.set(0, 0, 1);
       this.scene.add(hemi);
@@ -189,13 +481,19 @@ class Scientific3DStage {
       this.scene.add(rimLight);
 
       this.rootGroup = new THREE.Group();
-      this.meshGroup = new THREE.Group();
       this.boxGroup = new THREE.Group();
+      this.volumeGroup = new THREE.Group();
+      this.meshGroup = new THREE.Group();
       this.sliceGroup = new THREE.Group();
       this.rootGroup.add(this.boxGroup);
+      this.rootGroup.add(this.volumeGroup);
       this.rootGroup.add(this.meshGroup);
       this.rootGroup.add(this.sliceGroup);
       this.scene.add(this.rootGroup);
+
+      if (this.webgl2Ok) {
+        this._initVolumeRaycasterMesh();
+      }
 
       this.controls.addEventListener("change", () => {
         this._renderFrame();
@@ -209,6 +507,186 @@ class Scientific3DStage {
     } catch (_) {
       this.webglOk = false;
     }
+  }
+
+  _initVolumeRaycasterMesh() {
+    const dummyData = new Uint8Array(8 * 4);
+    this.volTex = new THREE.Data3DTexture(dummyData, 2, 2, 2);
+    this.volTex.format = THREE.RGBAFormat;
+    this.volTex.type = THREE.UnsignedByteType;
+    this.volTex.minFilter = THREE.LinearFilter;
+    this.volTex.magFilter = THREE.LinearFilter;
+    this.volTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.volTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.volTex.wrapR = THREE.ClampToEdgeWrapping;
+    this.volTex.unpackAlignment = 1;
+    this.volTex.needsUpdate = true;
+
+    this.volMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: VOLUME_VERT_GLSL3,
+      fragmentShader: VOLUME_FRAG_GLSL3,
+      side: THREE.BackSide,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      uniforms: {
+        uVolTex: { value: this.volTex },
+        uDomainSize: { value: new THREE.Vector3(100, 100, 100) },
+        uTexDim: { value: new THREE.Vector3(2, 2, 2) },
+        uClipMin: { value: new THREE.Vector3(0, 0, 0) },
+        uClipMax: { value: new THREE.Vector3(100, 100, 100) },
+        uCamPos: { value: new THREE.Vector3(200, -200, 200) },
+        uCamDir: { value: new THREE.Vector3(-1, 1, -1).normalize() },
+        uIsOrtho: { value: 0 },
+        uVolMode: { value: 0 },
+        uVolStyle: { value: 0 },
+        uThrNorm: { value: 0.5 },
+        uBandNorm: { value: 10 / 255 },
+        uInvert: { value: 0 },
+        uOpacity: { value: 0.95 },
+        uGhostOpacity: { value: 0.22 },
+        uFluxCutoff: { value: 0.15 },
+        uShowThrough: { value: 1 },
+        uShowBoundary: { value: 0 },
+        uUseRim: { value: 0 },
+        uCircleCenter: { value: new THREE.Vector2(50, 50) },
+        uRimRadSq: { value: 1e12 },
+        uRefStep: { value: 1.5 }
+      }
+    });
+
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    this.volMesh = new THREE.Mesh(unitBox, this.volMat);
+    this.volMesh.visible = false;
+    this.volMesh.renderOrder = 1;
+    this.volMesh.frustumCulled = false;
+    this.volumeGroup.add(this.volMesh);
+  }
+
+  _ensureVolumeTexture3D({ srcTag, mode3d, useRawSource, run, rawVol3d, nz, ny, nx, voxUm, minClusterUm3 }) {
+    if (!this.webgl2Ok || !this.volMat) return;
+    const sig = `${srcTag}|vm_${mode3d}|mc_${mode3d === "pores" ? minClusterUm3.toFixed(2) : "0"}`;
+    if (sig === this.lastVolTexSig) return;
+    this.lastVolTexSig = sig;
+
+    const nVox = nz * ny * nx;
+    const rgba = new Uint8Array(nVox * 4);
+
+    if (mode3d === "threshold") {
+      const scalarVol = useRawSource
+        ? rawVol3d.rawVol
+        : (run?.rawVol || Uint8Array.from(run?.phase || [], (p) => (p > 0 ? 210 : 35)));
+      for (let i = 0; i < nVox; i++) {
+        const v = scalarVol[i];
+        const o = i * 4;
+        rgba[o] = v;
+        rgba[o + 1] = v;
+        rgba[o + 2] = v;
+        rgba[o + 3] = 255;
+      }
+    } else if (mode3d === "solid" && run) {
+      const raw = run.rawVol;
+      for (let i = 0; i < nVox; i++) {
+        const p = run.phase[i];
+        const o = i * 4;
+        rgba[o] = p === 1 ? 255 : 0;
+        rgba[o + 1] = p === 2 ? 255 : 0;
+        rgba[o + 2] = raw ? raw[i] : (p > 0 ? 210 : 30);
+        rgba[o + 3] = 255;
+      }
+    } else if (mode3d === "flux" && run) {
+      const fMax = computeFluxRobustMax(run);
+      this.volMeta.fMax = fMax;
+      const flux = run.flux;
+      for (let i = 0; i < nVox; i++) {
+        const p = run.phase[i];
+        const o = i * 4;
+        if (p === 0 && flux) {
+          rgba[o] = Math.max(0, Math.min(255, Math.round((flux[i] / fMax) * 255)));
+          rgba[o + 1] = 0;
+        } else {
+          rgba[o] = 0;
+          rgba[o + 1] = p > 0 ? 255 : 0;
+        }
+        rgba[o + 2] = 0;
+        rgba[o + 3] = 255;
+      }
+    } else if (mode3d === "pores" && run) {
+      const cl = labelPoreClusters3D(run.phase, nz, ny, nx, voxUm);
+      this.volMeta.clusterSummary = cl;
+      let minLv = Infinity, maxLv = -Infinity, keptEnc = 0;
+      for (let i = 0; i < nVox; i++) {
+        if (cl.categoryVol[i] === CLUSTER_ENCLOSED_VOID && cl.clusterVolumeUm3[i] >= minClusterUm3) {
+          keptEnc++;
+          const lv = Math.log10(Math.max(1e-3, cl.clusterVolumeUm3[i]));
+          if (lv < minLv) minLv = lv;
+          if (lv > maxLv) maxLv = lv;
+        }
+      }
+      if (!Number.isFinite(minLv)) { minLv = 0; maxLv = 2; }
+      if (maxLv - minLv < 0.3) maxLv = minLv + 0.5;
+      this.volMeta.minLv = minLv;
+      this.volMeta.maxLv = maxLv;
+      this.volMeta.keptEnclosedVox = keptEnc;
+      const lvSpan = Math.max(1e-6, maxLv - minLv);
+
+      for (let i = 0; i < nVox; i++) {
+        const o = i * 4;
+        const cat = cl.categoryVol[i];
+        if (cat === CLUSTER_ENCLOSED_VOID && cl.clusterVolumeUm3[i] >= minClusterUm3) {
+          rgba[o] = 255; // class 3
+          const lv = Math.log10(Math.max(1e-3, cl.clusterVolumeUm3[i]));
+          rgba[o + 1] = Math.max(0, Math.min(255, Math.round(((lv - minLv) / lvSpan) * 255)));
+          rgba[o + 2] = 0;
+        } else if (cat === CLUSTER_BOUNDARY_TRUNCATED) {
+          rgba[o] = 170; // class 2
+          rgba[o + 1] = 0;
+          rgba[o + 2] = 0;
+        } else if (cat === CLUSTER_THROUGH) {
+          rgba[o] = 85;  // class 1
+          rgba[o + 1] = 0;
+          rgba[o + 2] = 0;
+        } else {
+          rgba[o] = 0;
+          rgba[o + 1] = 0;
+          rgba[o + 2] = run.phase[i] > 0 ? 255 : 0;
+        }
+        rgba[o + 3] = 255;
+      }
+    } else if (mode3d === "stress" && run?.mechanics?.vmMpa) {
+      const sMax = Math.max(0.05, run.mechanics.peakVonMisesMpa || 1.0);
+      this.volMeta.sMax = sMax;
+      const vm = run.mechanics.vmMpa;
+      for (let i = 0; i < nVox; i++) {
+        const p = run.phase[i];
+        const o = i * 4;
+        if (p > 0) {
+          rgba[o] = Math.max(0, Math.min(255, Math.round((vm[i] / sMax) * 255)));
+          rgba[o + 1] = 255;
+        } else {
+          rgba[o] = 0;
+          rgba[o + 1] = 0;
+        }
+        rgba[o + 2] = 0;
+        rgba[o + 3] = 255;
+      }
+    }
+
+    if (this.volTex) this.volTex.dispose();
+    const tex = new THREE.Data3DTexture(rgba, nx, ny, nz);
+    tex.format = THREE.RGBAFormat;
+    tex.type = THREE.UnsignedByteType;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.wrapR = THREE.ClampToEdgeWrapping;
+    tex.unpackAlignment = 1;
+    tex.needsUpdate = true;
+    this.volTex = tex;
+    this.volMat.uniforms.uVolTex.value = tex;
+    this.volMat.uniforms.uTexDim.value.set(nx, ny, nz);
   }
 
   resizeIfNeeded() {
@@ -303,7 +781,6 @@ class Scientific3DStage {
       this.activeCam.up.set(0, 0, 1);
       this.activeCam.position.set(cx + dist * 1.15, cy, cz);
     } else {
-      // Isometric default (Az ~ 38 deg, El ~ 26 deg)
       this.controls.target.set(cx, cy, cz);
       this.activeCam.up.set(0, 0, 1);
       this.activeCam.position.set(
@@ -326,7 +803,6 @@ class Scientific3DStage {
     disposeObject3D(this.boxGroup);
     this.boxGroup.clear();
 
-    // Full-volume pinned wireframe box (never shrinks when clipping — MSc Ch. 6.7.6!)
     const fullBoxGeom = new THREE.BoxGeometry(Lx, Ly, Lz);
     const fullEdges = new THREE.EdgesGeometry(fullBoxGeom);
     fullBoxGeom.dispose();
@@ -339,7 +815,6 @@ class Scientific3DStage {
     fullWire.position.set(0.5 * Lx, 0.5 * Ly, 0.5 * Lz);
     this.boxGroup.add(fullWire);
 
-    // Subtle inlet (Z = Lz, blue) & outlet (Z = 0, teal) perimeter frames
     const makeZLoop = (zVal, hex) => {
       const pts = new Float32Array([
         0, 0, zVal, Lx, 0, zVal,
@@ -354,7 +829,6 @@ class Scientific3DStage {
     this.boxGroup.add(makeZLoop(Lz, 0x38bdf8));
     this.boxGroup.add(makeZLoop(0, 0x10b981));
 
-    // Inner clip box wireframe when dual-ended clip is narrower than full extent
     if (clipBoxUm) {
       const [[x0, x1], [y0, y1], [z0, z1]] = clipBoxUm;
       const isClipped = (x0 > 0.01 * Lx || x1 < 0.99 * Lx || y0 > 0.01 * Ly || y1 < 0.99 * Ly || z0 > 0.01 * Lz || z1 < 0.99 * Lz);
@@ -372,7 +846,6 @@ class Scientific3DStage {
       }
     }
 
-    // Peak-flux throat box overlay in flux mode
     if (showThroatBox && zoomRoi) {
       const wx = (zoomRoi.x1 - zoomRoi.x0) * voxUm;
       const wy = (zoomRoi.y1 - zoomRoi.y0) * voxUm;
@@ -492,6 +965,7 @@ class Scientific3DStage {
       const xUm = ((Math.max(0, Math.min(nx - 1, sliceIdx)) + 0.5) / nx) * Lx;
       mesh.position.set(xUm, 0.5 * Ly, 0.5 * Lz);
     }
+    mesh.renderOrder = 3;
     this.sliceGroup.add(mesh);
   }
 
@@ -517,6 +991,11 @@ class Scientific3DStage {
     const {
       theme = "light",
       mode3d = "threshold",
+      repr3d = "surface",         // "surface" | "volume"
+      volStyle = "windowed",      // "windowed" | "xray" | "mip"
+      fluxDisplay = "streamlines",// "streamlines" | "field" | "both"
+      fluxCutoff = 0.15,          // 0.0 .. 0.85
+      bandDelta = 10,
       run = null,
       rawVol3d = null,
       threshold = 128,
@@ -531,6 +1010,7 @@ class Scientific3DStage {
       minClusterUm3 = 0.0
     } = opts;
 
+    this.lastRenderOpts = opts;
     const { cssW, cssH } = this.resizeIfNeeded();
 
     if (!this.webglOk) {
@@ -543,7 +1023,7 @@ class Scientific3DStage {
           zoom: opts.zoom ?? 1.0,
           clipPct: Math.round((clipFrac.y?.[1] ?? 0.82) * 100),
           mode3d: mode3d === "threshold" ? "solid" : mode3d,
-          fluxCutoffPct: opts.fluxCutoffPct ?? 45,
+          fluxCutoffPct: Math.round(fluxCutoff * 100),
           solidGhostPct: Math.round(solidGhost * 100)
         });
       }
@@ -554,7 +1034,6 @@ class Scientific3DStage {
     this.hudCanvas.style.pointerEvents = "none";
     this.renderer.setClearColor(theme === "dark" ? 0x0b111b : 0xf3f6fa, 1.0);
 
-    // Determine active physical volume dimensions [Lx, Ly, Lz] in um
     const useRawSource = (mode3d === "threshold" && rawVol3d) || (!run && rawVol3d);
     const voxUm = useRawSource ? rawVol3d.voxUm : (run?.voxUm || 1.30);
     const nz = useRawSource ? rawVol3d.nz : (run?.nz || 64);
@@ -575,7 +1054,6 @@ class Scientific3DStage {
       this.setCameraPreset("iso");
     }
 
-    // Update 6 GPU hardware clip planes in 0 ms!
     const xLo = clipFrac.x[0] * Lx, xHi = clipFrac.x[1] * Lx;
     const yLo = clipFrac.y[0] * Ly, yHi = clipFrac.y[1] * Ly;
     const zLo = clipFrac.z[0] * Lz, zHi = clipFrac.z[1] * Lz;
@@ -590,56 +1068,177 @@ class Scientific3DStage {
     this._updatePinnedBoundingBox(Lx, Ly, Lz, clipBoxUm, theme, run?.zoomRoi, voxUm, mode3d === "flux");
     this._updateSyncedSlicePlane(opts, Lx, Ly, Lz);
 
-    // Check if geometry needs rebuilding
+    const circleUm = useRawSource
+      ? rawVol3d.circleUm
+      : { cxUm: 0.5 * Lx, cyUm: 0.5 * Ly, rUm: 0.5 * Math.min(Lx, Ly) };
+
     const srcTag = useRawSource
       ? `raw_${rawVol3d.dsKey}_${nx}x${ny}x${nz}_${rawVol3d.bounds.x0}_${rawVol3d.bounds.y0}_${rawVol3d.bounds.z0}`
       : `run_${run?.id || "none"}_${run?.mechanics ? "sms1" : "sms0"}`;
-    const meshSig = [
-      srcTag,
-      mode3d,
-      mode3d === "threshold" ? Math.round(threshold) : 0,
-      mode3d === "threshold" ? (invert ? 1 : 0) : 0,
-      rimCutoff.toFixed(3),
-      mode3d === "flux" ? streamlineCount : 0,
-      mode3d === "pores" ? `${showThroughPores ? 1 : 0}_${showBoundaryPores ? 1 : 0}_${minClusterUm3.toFixed(2)}` : ""
-    ].join("|");
 
-    if (meshSig !== this.lastMeshSignature) {
-      this.lastMeshSignature = meshSig;
-      this._rebuildSceneGeometry({
-        mode3d,
-        useRawSource,
-        run,
-        rawVol3d,
-        nz, ny, nx, voxUm,
-        Lx, Ly, Lz,
-        threshold,
-        invert,
-        rimCutoff,
-        streamlineCount,
-        showThroughPores,
-        showBoundaryPores,
-        minClusterUm3,
-        theme
-      });
+    const wantVolumetric = this.webgl2Ok && (
+      mode3d === "flux"
+        ? (fluxDisplay === "field" || fluxDisplay === "both")
+        : (repr3d === "volume")
+    );
+    const wantStreamlines = mode3d === "flux" && (fluxDisplay === "streamlines" || fluxDisplay === "both" || !this.webgl2Ok);
+    const wantSurfaceMesh = !wantVolumetric || wantStreamlines;
+
+    // 1. Update GPU 3D-Texture Volumetric Ray-Caster when active
+    if (this.volMesh && this.volMat) {
+      const canRenderVolume = (mode3d === "threshold" && (useRawSource || run))
+        || (mode3d !== "threshold" && run && (mode3d !== "stress" || run.mechanics?.vmMpa));
+      this.volMesh.visible = Boolean(wantVolumetric && canRenderVolume);
+
+      if (this.volMesh.visible) {
+        this._ensureVolumeTexture3D({
+          srcTag, mode3d, useRawSource, run, rawVol3d, nz, ny, nx, voxUm, minClusterUm3
+        });
+        this.volMesh.scale.set(Lx, Ly, Lz);
+        this.volMesh.position.set(0.5 * Lx, 0.5 * Ly, 0.5 * Lz);
+        this.volMesh.updateMatrixWorld();
+
+        const u = this.volMat.uniforms;
+        u.uDomainSize.value.set(Lx, Ly, Lz);
+        u.uClipMin.value.set(xLo, yLo, zLo);
+        u.uClipMax.value.set(xHi, yHi, zHi);
+        const modeIdxMap = { threshold: 0, solid: 1, flux: 2, pores: 3, stress: 4 };
+        u.uVolMode.value = modeIdxMap[mode3d] ?? 0;
+        u.uVolStyle.value = volStyle === "mip" ? 2 : (volStyle === "xray" ? 1 : 0);
+        u.uThrNorm.value = Math.max(0.0, Math.min(1.0, threshold / 255.0));
+        u.uBandNorm.value = Math.max(0.005, bandDelta / 255.0);
+        u.uInvert.value = invert ? 1 : 0;
+        u.uOpacity.value = opacity;
+        u.uGhostOpacity.value = solidGhost;
+        u.uFluxCutoff.value = fluxCutoff;
+        u.uShowThrough.value = showThroughPores ? 1 : 0;
+        u.uShowBoundary.value = showBoundaryPores ? 1 : 0;
+        const useRim = circleUm && rimCutoff < 0.9999 && circleUm.rUm > 0;
+        u.uUseRim.value = useRim ? 1 : 0;
+        if (useRim) {
+          u.uCircleCenter.value.set(circleUm.cxUm, circleUm.cyUm);
+          u.uRimRadSq.value = Math.pow(rimCutoff * circleUm.rUm, 2);
+        }
+        u.uRefStep.value = Math.max(0.05, voxUm * 1.4);
+      }
     }
 
-    this._applyOpacityOnly(opacity, solidGhost);
+    // 2. Build or clear triangulated surface / streamline meshes
+    if (!wantSurfaceMesh) {
+      if (this.meshGroup.children.length) {
+        disposeObject3D(this.meshGroup);
+        this.meshGroup.clear();
+      }
+      this.lastMeshSignature = "";
+      this._populateVolumetricStats({
+        mode3d, useRawSource, run, nz, ny, nx, minClusterUm3, showThroughPores, showBoundaryPores
+      });
+    } else {
+      const meshSig = [
+        srcTag,
+        mode3d,
+        wantVolumetric ? "vol+lines" : "surf",
+        mode3d === "threshold" ? Math.round(threshold) : 0,
+        mode3d === "threshold" ? (invert ? 1 : 0) : 0,
+        rimCutoff.toFixed(3),
+        mode3d === "flux" ? streamlineCount : 0,
+        mode3d === "pores" ? `${showThroughPores ? 1 : 0}_${showBoundaryPores ? 1 : 0}_${minClusterUm3.toFixed(2)}` : ""
+      ].join("|");
 
-    // Check if clip box narrowed past all extracted vertices (MSc Table 5 Heuristic 3)
+      if (meshSig !== this.lastMeshSignature) {
+        this.lastMeshSignature = meshSig;
+        this._rebuildSceneGeometry({
+          mode3d,
+          useRawSource,
+          run,
+          rawVol3d,
+          nz, ny, nx, voxUm,
+          Lx, Ly, Lz,
+          threshold,
+          invert,
+          rimCutoff,
+          streamlineCount,
+          skipGhostMesh: wantVolumetric && mode3d === "flux",
+          showThroughPores,
+          showBoundaryPores,
+          minClusterUm3
+        });
+      }
+      this._applyOpacityOnly(opacity, solidGhost);
+    }
+
+    this.lastStats.isVolumetric = Boolean(wantVolumetric);
+    this.lastStats.voxelCount = nz * ny * nx;
+
     const clipNarrowEmpty = (xHi - xLo < voxUm * 0.9) || (yHi - yLo < voxUm * 0.9) || (zHi - zLo < voxUm * 0.9);
     this._activeClipEmpty = clipNarrowEmpty;
 
     this._renderFrame(theme);
     return {
       isOpenCube: Boolean(run && run.porosity >= 0.999 && !useRawSource),
-      voxelCount: this.lastStats.vertexCount,
+      isVolumetric: Boolean(wantVolumetric),
+      voxelCount: nz * ny * nx,
       triangleCount: this.lastStats.triangleCount,
       ssaMeshInvUm: this.lastStats.ssaMeshInvUm,
       clusterSummary: this.lastStats.clusterSummary,
       streamlineSummary: this.lastStats.streamlineSummary,
-      emptyReason: clipNarrowEmpty ? "No surface inside current X/Y/Z clip range" : this.lastStats.emptyReason
+      emptyReason: clipNarrowEmpty ? "No data inside current X/Y/Z clip range" : this.lastStats.emptyReason
     };
+  }
+
+  _populateVolumetricStats({ mode3d, useRawSource, run, nz, ny, nx, minClusterUm3, showThroughPores, showBoundaryPores }) {
+    this.lastStats = {
+      triangleCount: 0,
+      vertexCount: 0,
+      voxelCount: nz * ny * nx,
+      isVolumetric: true,
+      ssaMeshInvUm: useRawSource ? 0 : (run?.ssaMeshInvUm ?? run?.ssaInvUm ?? 0),
+      emptyReason: null,
+      colorbar: null,
+      clusterSummary: null,
+      streamlineSummary: null
+    };
+    if (mode3d !== "threshold" && !run) {
+      this.lastStats.emptyReason = "Select or solve a 3D sample to view physics fields";
+      return;
+    }
+    if (mode3d === "flux" && run) {
+      if ((run.fluxMismatchZ || 0) > 3.0e-3) {
+        this.lastStats.emptyReason = `Potential unconverged (|ΔJ/J| = ${(run.fluxMismatchZ * 100).toFixed(2)}%)`;
+        return;
+      }
+      this.lastStats.colorbar = {
+        stops: VIRIDIS_STOPS,
+        min: 0.0,
+        max: this.volMeta.fMax || 1.8,
+        title: "|J / J₀|"
+      };
+    } else if (mode3d === "pores" && run) {
+      const cl = this.volMeta.clusterSummary;
+      this.lastStats.clusterSummary = cl;
+      if (this.volMeta.keptEnclosedVox > 0) {
+        this.lastStats.colorbar = {
+          stops: MAGMA_STOPS,
+          min: Math.pow(10, this.volMeta.minLv),
+          max: Math.pow(10, this.volMeta.maxLv),
+          isLog: true,
+          title: "Void [µm³]"
+        };
+      } else if (!showThroughPores && !showBoundaryPores) {
+        this.lastStats.emptyReason = `0 strictly enclosed internal voids >= ${minClusterUm3.toFixed(1)} µm³`;
+      }
+    } else if (mode3d === "stress") {
+      if (!run?.mechanics?.vmMpa) {
+        this.lastStats.emptyReason = "Solving 3D SMS staggered-MAC linear elasticity...";
+        return;
+      }
+      this.lastStats.colorbar = {
+        stops: INFERNO_STOPS,
+        min: 0.0,
+        max: this.volMeta.sMax || Math.max(0.05, run.mechanics.peakVonMisesMpa || 1.0),
+        title: "σ_vM [MPa]"
+      };
+    }
   }
 
   _rebuildSceneGeometry(cfg) {
@@ -647,7 +1246,8 @@ class Scientific3DStage {
       mode3d, useRawSource, run, rawVol3d,
       nz, ny, nx, voxUm, Lx, Ly, Lz,
       threshold, invert, rimCutoff,
-      streamlineCount, showThroughPores, showBoundaryPores, minClusterUm3
+      streamlineCount, skipGhostMesh = false,
+      showThroughPores, showBoundaryPores, minClusterUm3
     } = cfg;
 
     disposeObject3D(this.meshGroup);
@@ -656,6 +1256,8 @@ class Scientific3DStage {
     this.lastStats = {
       triangleCount: 0,
       vertexCount: 0,
+      voxelCount: nz * ny * nx,
+      isVolumetric: false,
       ssaMeshInvUm: 0,
       emptyReason: null,
       colorbar: null,
@@ -712,8 +1314,8 @@ class Scientific3DStage {
     }
     this.lastStats.ssaMeshInvUm = run.ssaMeshInvUm ?? run.ssaInvUm ?? 0;
 
-    // Helper: Solid Ghost Mesh for Flux & Pore Cluster modes
     const addSolidGhostMesh = () => {
+      if (skipGhostMesh) return;
       const srcField = run.sdf || Uint8Array.from(run.phase, (p) => (p > 0 ? 1 : 0));
       const lvl = run.sdf ? 0.0 : 0.5;
       const gIso = extractIsosurface3D(srcField, nz, ny, nx, {
@@ -810,23 +1412,28 @@ class Scientific3DStage {
         return;
       }
 
-      // Compute 98th percentile flux speed for Viridis tube coloring
-      let fMax = 1.5;
-      const sampleMags = [];
-      for (const s of slRes.streamlines) {
-        for (let i = 0; i < s.fluxMag.length; i += 3) sampleMags.push(s.fluxMag[i]);
-      }
-      if (sampleMags.length) {
-        sampleMags.sort((a, b) => a - b);
-        fMax = Math.max(1.0, sampleMags[Math.floor(sampleMags.length * 0.97)]);
+      let fMax = skipGhostMesh ? (this.volMeta.fMax || 1.8) : 1.5;
+      if (!skipGhostMesh) {
+        const sampleMags = [];
+        for (const s of slRes.streamlines) {
+          for (let i = 0; i < s.fluxMag.length; i += 3) sampleMags.push(s.fluxMag[i]);
+        }
+        if (sampleMags.length) {
+          sampleMags.sort((a, b) => a - b);
+          fMax = Math.max(1.0, sampleMags[Math.floor(sampleMags.length * 0.97)]);
+        }
       }
 
       const baseRadius = Math.max(voxUm * 0.24, Math.min(Lx, Ly) * 0.0065);
       const tubeMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         vertexColors: true,
-        roughness: 0.32,
+        roughness: 0.30,
         metalness: 0.08,
+        transparent: skipGhostMesh,
+        opacity: skipGhostMesh ? 0.97 : 1.0,
+        depthWrite: true,
+        depthTest: true,
         clippingPlanes: this.clipPlanes
       });
 
@@ -840,7 +1447,9 @@ class Scientific3DStage {
         for (let i = 0; i < nPts; i += step) {
           vecPts.push(new THREE.Vector3(line.pointsUm[i * 3], line.pointsUm[i * 3 + 1], line.pointsUm[i * 3 + 2]));
         }
-        if (vecPts.length < 2) vecPts.push(new THREE.Vector3(line.pointsUm[(nPts - 1) * 3], line.pointsUm[(nPts - 1) * 3 + 1], line.pointsUm[(nPts - 1) * 3 + 2]));
+        if (vecPts.length < 2) {
+          vecPts.push(new THREE.Vector3(line.pointsUm[(nPts - 1) * 3], line.pointsUm[(nPts - 1) * 3 + 1], line.pointsUm[(nPts - 1) * 3 + 2]));
+        }
 
         const curve = new THREE.CatmullRomCurve3(vecPts);
         const segs = Math.min(96, Math.max(12, vecPts.length * 2));
@@ -855,6 +1464,7 @@ class Scientific3DStage {
         tGeom.setAttribute("color", new THREE.BufferAttribute(cols, 3));
         const tMesh = new THREE.Mesh(tGeom, tubeMat);
         tMesh.userData.role = "streamline";
+        if (skipGhostMesh) tMesh.renderOrder = 2;
         this.meshGroup.add(tMesh);
         totalTubeTris += segs * 12;
       }
@@ -875,7 +1485,6 @@ class Scientific3DStage {
       const cl = labelPoreClusters3D(run.phase, nz, ny, nx, voxUm);
       this.lastStats.clusterSummary = cl;
 
-      // 1. Enclosed internal voids (colored by log10(volumeUm3) in Magma)
       const encMask = new Uint8Array(nz * ny * nx);
       const logVolField = new Float32Array(nz * ny * nx);
       let minLv = Infinity, maxLv = -Infinity;
@@ -920,7 +1529,6 @@ class Scientific3DStage {
         }
       }
 
-      // 2. Boundary-truncated pores (optional slate surface — distinct from enclosed internal voids!)
       if (showBoundaryPores && cl.boundaryTruncatedFrac > 0) {
         const bndMask = Uint8Array.from(cl.categoryVol, (c) => (c === CLUSTER_BOUNDARY_TRUNCATED ? 1 : 0));
         const isoBnd = extractIsosurface3D(bndMask, nz, ny, nx, {
@@ -947,7 +1555,6 @@ class Scientific3DStage {
         }
       }
 
-      // 3. Through-connected percolating backbone (translucent cyan/teal)
       if (showThroughPores && cl.throughFrac > 0) {
         const thrMask = Uint8Array.from(cl.categoryVol, (c) => (c === CLUSTER_THROUGH ? 1 : 0));
         const isoThr = extractIsosurface3D(thrMask, nz, ny, nx, {
@@ -1021,6 +1628,13 @@ class Scientific3DStage {
 
   _renderFrame(theme = null) {
     if (!this.webglOk || !this.renderer) return;
+    if (this.volMesh?.visible && this.volMat) {
+      this.volMat.uniforms.uCamPos.value.copy(this.activeCam.position);
+      const dir = new THREE.Vector3().subVectors(this.controls.target, this.activeCam.position);
+      if (dir.lengthSq() > 1e-9) dir.normalize(); else dir.set(0, 0, -1);
+      this.volMat.uniforms.uCamDir.value.copy(dir);
+      this.volMat.uniforms.uIsOrtho.value = this.useOrtho ? 1 : 0;
+    }
     const effTheme = theme || (document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
     this.renderer.render(this.scene, this.activeCam);
     this._drawHudOverlay(effTheme);
@@ -1042,8 +1656,8 @@ class Scientific3DStage {
     const pillBg = theme === "dark" ? "rgba(11, 17, 27, 0.80)" : "rgba(255, 255, 255, 0.86)";
     const pillBorder = theme === "dark" ? "rgba(148, 163, 184, 0.28)" : "rgba(15, 23, 42, 0.16)";
 
-    // 1. Top-left calibrated physical bounding box badge
-    const dimTxt = `Box: ${Lx.toFixed(1)} × ${Ly.toFixed(1)} × ${Lz.toFixed(1)} µm (X×Y×Z)`;
+    const modeTag = this.lastStats.isVolumetric ? " · 3D Volume" : "";
+    const dimTxt = `Box: ${Lx.toFixed(1)} × ${Ly.toFixed(1)} × ${Lz.toFixed(1)} µm (X×Y×Z)${modeTag}`;
     ctx.font = "600 10.5px IBM Plex Mono, monospace";
     const dw = ctx.measureText(dimTxt).width + 16;
     ctx.fillStyle = pillBg;
@@ -1053,7 +1667,6 @@ class Scientific3DStage {
     ctx.fillStyle = fg;
     ctx.fillText(dimTxt, 18, 25);
 
-    // 2. Bottom-left 3D X / Y / Z orientation triad gizmo synced with active camera
     const gx = 42, gy = h - 42, axisLen = 24;
     const invQ = this.activeCam.quaternion.clone().invert();
     const axes = [
@@ -1075,14 +1688,12 @@ class Scientific3DStage {
       ctx.fillText(a.label, ex + (a.sx >= 0 ? 3 : -9), ey + (a.sy >= 0 ? 9 : -3));
     });
 
-    // 3. Bottom-right navigation hint
     const navHint = "Drag: orbit · Right/Shift-drag: pan · Scroll: zoom · Double-click: reset";
     ctx.font = "10px IBM Plex Sans, sans-serif";
     ctx.fillStyle = theme === "dark" ? "rgba(226,232,240,0.68)" : "rgba(30,41,59,0.68)";
     const nw = ctx.measureText(navHint).width;
     ctx.fillText(navHint, Math.max(84, w - nw - 12), h - 10);
 
-    // 4. Right vertical scientific colorbar (Flux, Stress, or Enclosed Void Volume)
     const cb = this.lastStats.colorbar;
     if (cb) {
       const bx = w - 58, by = 48, bw = 11, bh = Math.min(180, h - 110);
@@ -1109,9 +1720,8 @@ class Scientific3DStage {
       ctx.fillText(fmtV(cb.min), bx + bw + 4, by + bh);
     }
 
-    // 5. Empty-surface / narrow-clip / unconverged diagnostic banner (MSc Table 5 Heuristic 3)
     const emptyMsg = this._activeClipEmpty
-      ? "No surface inside current X/Y/Z clip range — widen clip sliders or click Reset cuts"
+      ? "No data inside current X/Y/Z clip range — widen clip sliders or click Reset cuts"
       : this.lastStats.emptyReason;
     if (emptyMsg) {
       ctx.font = "600 12px IBM Plex Sans, sans-serif";
@@ -1144,8 +1754,28 @@ class Scientific3DStage {
     return out.toDataURL("image/png");
   }
 
-  exportCurrentStlBytes(label = "OpenImpala-Hub v0.7.0") {
-    const iso = this.lastExportableIso;
+  exportCurrentStlBytes(label = "OpenImpala-Hub v0.7.1") {
+    let iso = this.lastExportableIso;
+    if ((!iso || !iso.triangleCount) && this.lastRenderOpts) {
+      const o = this.lastRenderOpts;
+      const useRaw = (o.mode3d === "threshold" && o.rawVol3d) || (!o.run && o.rawVol3d);
+      if (useRaw) {
+        iso = extractIsosurface3D(o.rawVol3d.rawVol, o.rawVol3d.nz, o.rawVol3d.ny, o.rawVol3d.nx, {
+          threshold: o.threshold ?? 128,
+          spacingUm: o.rawVol3d.voxUm,
+          invert: Boolean(o.invert),
+          rimCutoff: o.rimCutoff ?? 1.0,
+          circleUm: o.rawVol3d.circleUm
+        });
+      } else if (o.run) {
+        const r = o.run;
+        const src = r.sdf || Uint8Array.from(r.phase, (p) => (p > 0 ? 1 : 0));
+        iso = extractIsosurface3D(src, r.nz, r.ny, r.nx, {
+          threshold: r.sdf ? 0.0 : 0.5,
+          spacingUm: r.voxUm
+        });
+      }
+    }
     if (!iso || !iso.triangleCount) return null;
     return encodeBinaryStl(iso.positions, iso.indices, `${label} (units: um)`);
   }

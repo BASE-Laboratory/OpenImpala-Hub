@@ -209,7 +209,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.7.0 · OpenImpala 5.4.0" in page.locator("aside").inner_text()
+            assert "Hub 0.7.1 · OpenImpala 5.4.0" in page.locator("aside").inner_text()
             # Strict lazy 3D tab gate (MSc Ch. 8.3): zero 3D renders on Explore boot!
             assert page.evaluate("window.__oiState.render3dCalls") == 0
 
@@ -327,10 +327,20 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             assert 61.5 <= eps_i12 <= 70.0 and 1.55 <= tau_i12 <= 1.88
             assert "disconnected" not in page.locator("#results-table").inner_text()
 
-            # Verify v0.7.0 3D Workbench: Headline Threshold & tau(T) sweep, Flux Streamlines, 3-Way Pore Clusters, Stress, Clip & Ultrawide
+            # Verify v0.7.1 3D Workbench: Surface vs Full volume, Threshold & tau(T), Full 3D flux field & Field+lines, Clusters & Stress
             page.locator("#top-nav [data-tab='view3d']").click()
             page.wait_for_function("() => window.__oiState.render3dCalls >= 1", timeout=20000)
             assert not page.locator("#card-3d-threshold").evaluate("el => el.classList.contains('hidden')")
+            assert page.locator("#wrap-3d-vol-style").evaluate("el => el.classList.contains('hidden')")
+
+            # Toggle Full volume in Threshold mode (Thresholded -> Full X-ray -> MIP -> back to Surface)
+            page.locator("[data-repr3d='volume']").click()
+            assert not page.locator("#wrap-3d-vol-style").evaluate("el => el.classList.contains('hidden')")
+            assert "GPU 3D ray-cast" in page.locator("#cap-3d-right").inner_text()
+            page.locator("[data-volstyle='mip']").click()
+            page.locator("[data-volstyle='xray']").click()
+            page.locator("[data-repr3d='surface']").click()
+            assert page.locator("#wrap-3d-vol-style").evaluate("el => el.classList.contains('hidden')")
 
             page.locator("#btn-sweep-tau-band").click()
             page.wait_for_function(
@@ -340,6 +350,19 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
 
             page.locator("[data-mode3d='flux']").click()
             assert not page.locator("#card-3d-flux").evaluate("el => el.classList.contains('hidden')")
+            assert page.locator("#wrap-3d-flux-cutoff").evaluate("el => el.classList.contains('hidden')")
+
+            # Switch to Full flux field and Field + lines
+            page.locator("[data-fluxdisp='field']").click()
+            assert not page.locator("#wrap-3d-flux-cutoff").evaluate("el => el.classList.contains('hidden')")
+            assert "GPU 3D ray-cast" in page.locator("#cap-3d-right").inner_text()
+            page.locator("#inp-3d-flux-cutoff").fill("28")
+            page.locator("#inp-3d-flux-cutoff").dispatch_event("input")
+            assert page.locator("#val-3d-flux-cutoff").inner_text() == "28%"
+
+            page.locator("[data-fluxdisp='both']").click()
+            assert "streamlines" in page.locator("#cap-3d-right").inner_text()
+
             page.locator("#inp-3d-ghost").fill("30")
             page.locator("#inp-3d-ghost").dispatch_event("input")
             assert page.locator("#val-3d-ghost").inner_text() == "30%"

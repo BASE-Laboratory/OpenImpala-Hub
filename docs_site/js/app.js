@@ -1,7 +1,7 @@
 /**
- * Main controller for The OpenImpala Hub (`Hub 0.7.0 · OpenImpala 5.4.0`).
+ * Main controller for The OpenImpala Hub (`Hub 0.7.1 · OpenImpala 5.4.0`).
  * Coordinates off-thread Web Worker converged `Float64` `SGS-PCG` 3D transport + `SMS` mechanics solvers,
- * 3D X-ray CT threshold-to-τ(T) certification sweeps, WebGL (`three.js`) 3D surface/streamline/cluster views,
+ * 3D X-ray CT threshold-to-τ(T) certification sweeps, WebGL2 (`three.js`) 3D surface, volumetric & streamline views,
  * synchrotron/nano-CT OME-Zarr streaming, material-locked electrochemistry, and Python / JSON / STL exports.
  */
 
@@ -9,8 +9,8 @@ import {
   executePipelineSync,
   executeSmsOnlySync,
   executeThresholdBandSweepSync
-} from "./worker_engine.js?v=0.7.0";
-import { autoVoxelSizeUm } from "./generators.js?v=0.7.0";
+} from "./worker_engine.js?v=0.7.1";
+import { autoVoxelSizeUm } from "./generators.js?v=0.7.1";
 import {
   XCT_DATASETS,
   fetchXctSlice,
@@ -20,7 +20,7 @@ import {
   resolveXctRoiWindow,
   encodeNpyUint8,
   parseNpyArrayBuffer
-} from "./zarr_io.js?v=0.7.0";
+} from "./zarr_io.js?v=0.7.1";
 import {
   renderSimulatedSlice2D,
   renderRawXctSlice2D,
@@ -30,13 +30,13 @@ import {
   draw3dHistogramCanvas,
   drawTauSensitivityCanvas,
   prepCanvas
-} from "./render2d.js?v=0.7.0";
-import { renderVolume3D, getOrCreate3DStage } from "./render3d.js?v=0.7.0";
+} from "./render2d.js?v=0.7.1";
+import { renderVolume3D, getOrCreate3DStage } from "./render3d.js?v=0.7.1";
 import {
   buildPythonReproduceScript,
   buildBpxJson,
   buildTransportMetricsJson
-} from "./python_snippet.js?v=0.7.0";
+} from "./python_snippet.js?v=0.7.1";
 
 const state = {
   theme: localStorage.getItem("oi_hub_theme") === "dark" ? "dark" : "light",
@@ -53,6 +53,10 @@ const state = {
   xrayShowOverlay: true,
   cmpMode: "sim",           // "sim" | "raw"
   mode3d: "threshold",      // "threshold" | "solid" | "flux" | "pores" | "stress"
+  repr3d: "surface",        // "surface" | "volume"
+  volStyle3d: "windowed",   // "windowed" | "xray" | "mip"
+  fluxDisplay3d: "streamlines", // "streamlines" | "field" | "both"
+  fluxCutoff3d: 15,         // 0 .. 80 (%)
   source3d: "xct_full2x",   // "xct_full2x" | "xct_native" | "active_run"
   thr3d: 128,
   bandDelta3d: 10,
@@ -95,7 +99,7 @@ const pendingWorkerReqs = new Map();
 
 function initWorker() {
   try {
-    const w = new Worker(new URL("./worker_engine.js?v=0.7.0", import.meta.url), { type: "module" });
+    const w = new Worker(new URL("./worker_engine.js?v=0.7.1", import.meta.url), { type: "module" });
     solverWorker = w;
     workerReadyPromise = new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), 1200);
@@ -921,16 +925,50 @@ function renderSummaryTables() {
 
 function sync3dToolbarControls() {
   const m = state.mode3d;
+  const isVol = m === "flux" ? (state.fluxDisplay3d !== "streamlines") : (state.repr3d === "volume");
   document.getElementById("card-3d-threshold")?.classList.toggle("hidden", m !== "threshold");
   document.getElementById("card-3d-flux")?.classList.toggle("hidden", m !== "flux");
   document.getElementById("card-3d-pores")?.classList.toggle("hidden", m !== "pores");
 
+  // Keep top Surface | Full volume pills synced with active mode
+  document.querySelectorAll("[data-repr3d]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.repr3d === (isVol ? "volume" : "surface"))
+  );
+  document.getElementById("wrap-3d-vol-style")?.classList.toggle("hidden", !(m === "threshold" && state.repr3d === "volume"));
+  document.querySelectorAll("[data-volstyle]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.volstyle === state.volStyle3d)
+  );
+  document.querySelectorAll("[data-fluxdisp]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.fluxdisp === state.fluxDisplay3d)
+  );
+  document.getElementById("wrap-3d-flux-cutoff")?.classList.toggle(
+    "hidden",
+    !(m === "flux" && (state.fluxDisplay3d === "field" || state.fluxDisplay3d === "both"))
+  );
+  document.getElementById("wrap-3d-lines")?.classList.toggle(
+    "hidden",
+    !(m === "flux" && (state.fluxDisplay3d === "streamlines" || state.fluxDisplay3d === "both"))
+  );
+  const fluxNote = document.getElementById("flux-3d-note");
+  if (fluxNote && m === "flux") {
+    fluxNote.textContent = state.fluxDisplay3d === "field"
+      ? "GPU WebGL2 Beer–Lambert volumetric rendering of the full 3D diffusive flux field |J / J₀| around smoked-glass solid."
+      : (state.fluxDisplay3d === "both"
+        ? "Combined 3D volumetric |J / J₀| field and divergence-free RT0 streamlines (−D∇φ) on converged potential (|ΔJ/J| < 0.1%)."
+        : "Streamlines use divergence-free RT0 face fluxes seeded proportionally to inlet flux on converged potential fields (|ΔJ/J| < 0.1%).");
+  }
+
   const titles = {
-    threshold: ["Threshold & τ(T) certification", "Marching Cubes"],
-    solid: ["Solid & binder 3D mesh", "Dual surface"],
-    flux: ["3D diffusive flux & streamlines", "RT0 −D∇φ"],
-    pores: ["3-class pore & void clusters", "6-connected"],
-    stress: ["3D von Mises stress σ_vM", "SMS MAC"]
+    threshold: ["Threshold & τ(T) certification", isVol ? "3D Volume" : "Marching Cubes"],
+    solid: [isVol ? "Solid & binder 3D volume" : "Solid & binder 3D mesh", isVol ? "3D Volume" : "Dual surface"],
+    flux: [
+      state.fluxDisplay3d === "field"
+        ? "Full 3D diffusive flux field"
+        : (state.fluxDisplay3d === "both" ? "3D flux field & streamlines" : "3D diffusive flux & streamlines"),
+      state.fluxDisplay3d === "field" ? "3D |J/J₀|" : "RT0 −D∇φ"
+    ],
+    pores: ["3-class pore & void clusters", isVol ? "3D Volume" : "6-connected"],
+    stress: ["3D von Mises stress σ_vM", isVol ? "3D Volume" : "SMS MAC"]
   };
   const [hTxt, sTxt] = titles[m] || titles.threshold;
   const hEl = document.getElementById("insp-3d-heading");
@@ -1044,6 +1082,11 @@ async function render3DTab() {
         hudCanvas: document.getElementById("canvas-3d-hud"),
         theme: state.theme,
         mode3d: state.mode3d,
+        repr3d: state.repr3d,
+        volStyle: state.volStyle3d,
+        fluxDisplay: state.fluxDisplay3d,
+        fluxCutoff: state.fluxCutoff3d / 100.0,
+        bandDelta: state.bandDelta3d,
         rawVol3d,
         threshold: state.thr3d,
         invert: state.invert3d,
@@ -1063,8 +1106,10 @@ async function render3DTab() {
 
       const ssaVal = info.ssaMeshInvUm || state.activeRun?.ssaMeshInvUm || 0;
       const ssaEl = document.getElementById("val-3d-ssa-live");
-      if (ssaEl && info.ssaMeshInvUm !== undefined) {
-        ssaEl.textContent = `SSA_mesh: ${ssaVal.toFixed(3)} µm⁻¹`;
+      if (ssaEl) {
+        ssaEl.textContent = info.isVolumetric && ssaVal === 0
+          ? `3D Volume (${(info.voxelCount || 0).toLocaleString()} vox)`
+          : `SSA_mesh: ${ssaVal.toFixed(3)} µm⁻¹`;
       }
 
       if (state.mode3d === "pores" && info.clusterSummary) {
@@ -1086,9 +1131,17 @@ async function render3DTab() {
         : (state.activeRun ? state.activeRun.label : "3D volume");
 
       document.getElementById("cap-3d-left").textContent = `${srcLabel} · ${document.getElementById("insp-3d-heading")?.textContent || "3D View"}`;
-      document.getElementById("cap-3d-right").textContent = info.isOpenCube
-        ? "100% pore space (0 solid voxels · τ_Z = 1.000)"
-        : `${(info.triangleCount || 0).toLocaleString()} triangles · SSA_mesh ${ssaVal.toFixed(3)} µm⁻¹`;
+      if (info.isOpenCube) {
+        document.getElementById("cap-3d-right").textContent = "100% pore space (0 solid voxels · τ_Z = 1.000)";
+      } else if (info.isVolumetric) {
+        const linesBit = info.triangleCount > 0 ? ` + ${state.streamlines3d} streamlines` : "";
+        const ssaBit = ssaVal > 0 ? ` · SSA_mesh ${ssaVal.toFixed(3)} µm⁻¹` : "";
+        document.getElementById("cap-3d-right").textContent =
+          `${(info.voxelCount || 0).toLocaleString()} voxels (GPU 3D ray-cast${linesBit})${ssaBit}`;
+      } else {
+        document.getElementById("cap-3d-right").textContent =
+          `${(info.triangleCount || 0).toLocaleString()} triangles · SSA_mesh ${ssaVal.toFixed(3)} µm⁻¹`;
+      }
     } while (render3dDirty && state.tab === "view3d");
   } finally {
     render3dPending = false;
@@ -1811,6 +1864,28 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll("[data-repr3d]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const wantVol = btn.dataset.repr3d === "volume";
+      state.repr3d = wantVol ? "volume" : "surface";
+      if (state.mode3d === "flux") {
+        state.fluxDisplay3d = wantVol
+          ? (state.fluxDisplay3d === "streamlines" ? "field" : state.fluxDisplay3d)
+          : "streamlines";
+      }
+      sync3dToolbarControls();
+      render3DTab();
+    });
+  });
+
+  document.querySelectorAll("[data-volstyle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.volStyle3d = btn.dataset.volstyle || "windowed";
+      sync3dToolbarControls();
+      render3DTab();
+    });
+  });
+
   document.querySelectorAll("[data-cam3d]").forEach((btn) => {
     btn.addEventListener("click", () => {
       getStage3d().setCameraPreset(btn.dataset.cam3d, state.activeRun?.zoomRoi, state.activeRun?.voxUm || 1.0);
@@ -2009,7 +2084,19 @@ function bindEvents() {
     });
   });
 
-  // Streamlines & Peak Throat Focus (frames camera inside full-domain field, never cropping a tiny box!)
+  // Flux Field & Streamline Controls (Streamlines | Full flux field | Field + lines)
+  document.querySelectorAll("[data-fluxdisp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.fluxDisplay3d = btn.dataset.fluxdisp || "streamlines";
+      sync3dToolbarControls();
+      render3DTab();
+    });
+  });
+  document.getElementById("inp-3d-flux-cutoff")?.addEventListener("input", (e) => {
+    state.fluxCutoff3d = parseInt(e.target.value, 10) || 0;
+    document.getElementById("val-3d-flux-cutoff").textContent = `${state.fluxCutoff3d}%`;
+    render3DTab();
+  });
   document.getElementById("inp-3d-lines")?.addEventListener("input", (e) => {
     state.streamlines3d = parseInt(e.target.value, 10) || 72;
     document.getElementById("val-3d-lines").textContent = String(state.streamlines3d);
