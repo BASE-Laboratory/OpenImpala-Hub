@@ -318,7 +318,7 @@
     <aside>
       <div class="sec-heading">
         <span>Sample &amp; Physics</span>
-        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.7.0 · OpenImpala 5.4.0</span>
+        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.7.1 · OpenImpala 5.4.0</span>
       </div>
       <div class="source-bar" id="source-bar">
         <button class="source-btn active" data-src="generate" type="button">Generate 3D</button>
@@ -611,6 +611,10 @@
               <button type="button" class="seg-btn" data-mode3d="stress">3D stress σ_vM</button>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <div class="seg-group" title="Switch between fast Marching Cubes surface mesh (default) and full GPU 3D volumetric ray-casting">
+                <button type="button" class="seg-btn active" data-repr3d="surface">Surface</button>
+                <button type="button" class="seg-btn" data-repr3d="volume">Full volume</button>
+              </div>
               <div class="seg-group">
                 <button type="button" class="seg-btn" data-cam3d="iso" title="Isometric 3D view">Iso</button>
                 <button type="button" class="seg-btn" data-cam3d="xy" title="Top-down XY in-plane view">XY</button>
@@ -651,6 +655,16 @@
 
           <!-- Contextual Card 1: Headline Threshold & tau(T) Sensitivity Explorer -->
           <div id="card-3d-threshold" class="inspector-card">
+            <div id="wrap-3d-vol-style" class="hidden" style="margin-bottom:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;">
+                <span style="font-weight:600;">Volume transfer</span>
+                <div class="seg-group">
+                  <button type="button" class="seg-btn active" data-volstyle="windowed" title="3D density above threshold T with ±ΔT uncertainty tint">Thresholded</button>
+                  <button type="button" class="seg-btn" data-volstyle="xray" title="Full un-thresholded 3D greyscale X-ray attenuation cloud">Full X-ray</button>
+                  <button type="button" class="seg-btn" data-volstyle="mip" title="3D Maximum Intensity Projection">MIP</button>
+                </div>
+              </div>
+            </div>
             <div class="field-head">
               <span>3D intensity histogram &amp; band</span>
               <span class="readout" id="val-3d-thr">T = 128 (±10)</span>
@@ -686,7 +700,19 @@
 
           <!-- Contextual Card 2: 3D Flux & Streamlines -->
           <div id="card-3d-flux" class="inspector-card hidden">
-            <div class="field">
+            <div class="field" style="margin-bottom:7px;">
+              <div class="field-head"><span>3D flux representation</span></div>
+              <div class="seg-group" style="display:grid;grid-template-columns:1fr 1fr 1fr;width:100%;">
+                <button type="button" class="seg-btn active" data-fluxdisp="streamlines">Streamlines</button>
+                <button type="button" class="seg-btn" data-fluxdisp="field">Full flux field</button>
+                <button type="button" class="seg-btn" data-fluxdisp="both">Field + lines</button>
+              </div>
+            </div>
+            <div class="field hidden" id="wrap-3d-flux-cutoff" style="margin-bottom:7px;">
+              <div class="field-head"><span>Low-flux cutoff (|J/J₀|)</span><span class="readout" id="val-3d-flux-cutoff">15%</span></div>
+              <input type="range" id="inp-3d-flux-cutoff" min="0" max="80" step="2" value="15" />
+            </div>
+            <div class="field" id="wrap-3d-lines" style="margin-bottom:7px;">
               <div class="field-head"><span>Diffusive streamlines (−D∇φ)</span><span class="readout" id="val-3d-lines">72</span></div>
               <input type="range" id="inp-3d-lines" min="16" max="160" step="8" value="72" />
             </div>
@@ -933,6 +959,6 @@
   </div>
 </div>
 
-<script type="module" src="./js/app.js?v=0.7.0"></script>
+<script type="module" src="./js/app.js?v=0.7.1"></script>
 </body>
 </html>
