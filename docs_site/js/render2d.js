@@ -9,7 +9,7 @@
  * - Matérn-5/2 GP planner with round ticks, `Ω·cm²` units, and observed session runs.
  */
 
-import { fitMatern52GaussianProcess } from "./electrochem.js?v=0.6.6";
+import { fitMatern52GaussianProcess } from "./electrochem.js?v=0.7.0";
 
 export function cmapRGB(t, name = "magma") {
   const x = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
@@ -1156,3 +1156,182 @@ export function drawPlanGpCanvas(canvas, history, theme = "light") {
 
   return gp;
 }
+
+/**
+ * Render the 256-bin 3D XCT intensity histogram with active threshold `T` and plausible band `[T - dT, T + dT]`.
+ */
+export function draw3dHistogramCanvas(canvas, hist, threshold = 128, bandDelta = 10, invert = false, theme = "light") {
+  if (!canvas || !hist) return null;
+  const { c, w, h } = prepCanvas(canvas, 74);
+  c.clearRect(0, 0, w, h);
+  const padL = 28, padR = 8, padT = 8, padB = 18;
+  const pw = Math.max(40, w - padL - padR);
+  const ph = Math.max(24, h - padT - padB);
+
+  const muted = theme === "dark" ? "rgba(226,232,240,0.72)" : "rgba(47,62,70,0.72)";
+  const barFill = theme === "dark" ? "rgba(148,163,184,0.48)" : "rgba(71,85,105,0.38)";
+  const solidTint = theme === "dark" ? "rgba(56,189,248,0.68)" : "rgba(0,53,245,0.56)";
+  const bandFill = theme === "dark" ? "rgba(251,191,36,0.16)" : "rgba(217,119,6,0.14)";
+  const curStroke = theme === "dark" ? "#FBBF24" : "#D97706";
+
+  // Ignore extreme 0-bin air padding spike when scaling bar heights
+  let maxLog = 1.0;
+  for (let i = 1; i < 255; i++) {
+    const lv = Math.sqrt(hist[i]);
+    if (lv > maxLog) maxLog = lv;
+  }
+
+  const xOf = (bin) => padL + (Math.max(0, Math.min(255, bin)) / 255) * pw;
+  const tLo = Math.max(1, threshold - bandDelta);
+  const tHi = Math.min(254, threshold + bandDelta);
+
+  // Shaded plausible threshold uncertainty band [T - dT, T + dT]
+  c.fillStyle = bandFill;
+  c.fillRect(xOf(tLo), padT, Math.max(2, xOf(tHi) - xOf(tLo)), ph);
+
+  const barW = Math.max(1.0, pw / 256);
+  for (let b = 0; b < 256; b++) {
+    const cnt = hist[b];
+    if (cnt <= 0) continue;
+    const bh = Math.min(ph, (Math.sqrt(cnt) / maxLog) * ph);
+    const isSolidBin = invert ? (b <= threshold) : (b > threshold);
+    c.fillStyle = isSolidBin ? solidTint : barFill;
+    c.fillRect(padL + (b / 256) * pw, padT + ph - bh, barW + 0.35, bh);
+  }
+
+  c.strokeStyle = theme === "dark" ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.18)";
+  c.lineWidth = 1;
+  c.strokeRect(padL, padT, pw, ph);
+
+  // Threshold cursor line
+  const tx = xOf(threshold);
+  c.strokeStyle = curStroke;
+  c.lineWidth = 2;
+  c.beginPath();
+  c.moveTo(tx, padT);
+  c.lineTo(tx, padT + ph);
+  c.stroke();
+
+  c.font = "600 9.5px IBM Plex Mono, monospace";
+  c.fillStyle = curStroke;
+  const lbl = `T=${Math.round(threshold)} (±${Math.round(bandDelta)})`;
+  const tw = c.measureText(lbl).width;
+  const lx = Math.max(padL + 3, Math.min(padL + pw - tw - 3, tx + 4));
+  c.fillText(lbl, lx, padT + 10);
+
+  c.font = "9.5px IBM Plex Mono, monospace";
+  c.fillStyle = muted;
+  [0, 64, 128, 192, 255].forEach((v) => {
+    const px = xOf(v);
+    c.fillText(String(v), px - (v >= 100 ? 9 : (v >= 10 ? 5 : 2)), h - 5);
+  });
+
+  return { padL, pw, w };
+}
+
+/**
+ * Render the Threshold -> Tortuosity Factor `τ_Z(T)` & Porosity `ε(T)` sensitivity curve
+ * across `[T_min .. T_max]`, returning clickable marker coordinates for 1-click 3D throat inspection.
+ */
+export function drawTauSensitivityCanvas(canvas, bandRes, activeThr = null, theme = "light") {
+  if (!canvas) return [];
+  const { c, w, h } = prepCanvas(canvas, 100);
+  c.clearRect(0, 0, w, h);
+  const fg = theme === "dark" ? "#E2E8F0" : "#1E293B";
+  const muted = theme === "dark" ? "rgba(226,232,240,0.70)" : "rgba(47,62,70,0.72)";
+  const grid = theme === "dark" ? "rgba(226,232,240,0.13)" : "rgba(15,23,42,0.12)";
+  const tauCol = theme === "dark" ? "#60A5FA" : "#0035F5";
+  const epsCol = theme === "dark" ? "#2DD4BF" : "#0D9488";
+
+  if (!bandRes || !bandRes.points || !bandRes.points.length) {
+    c.font = "11px IBM Plex Sans, sans-serif";
+    c.fillStyle = muted;
+    c.fillText("Click 'Sweep τ(T) band' to certify tortuosity sensitivity.", 12, Math.round(h * 0.52));
+    return [];
+  }
+
+  const pts = bandRes.points;
+  const padL = 38, padR = 34, padT = 16, padB = 24;
+  const pw = Math.max(40, w - padL - padR);
+  const ph = Math.max(36, h - padT - padB);
+
+  const tMin = pts[0].threshold;
+  const tMax = pts[pts.length - 1].threshold;
+  const tSpan = Math.max(1, tMax - tMin);
+
+  const validTaus = pts.filter((p) => p.percolating).map((p) => p.tau);
+  const tauLo = validTaus.length ? Math.max(1.0, Math.min(...validTaus) * 0.92) : 1.0;
+  const tauHi = validTaus.length ? Math.max(tauLo + 0.25, Math.max(...validTaus) * 1.08) : 4.0;
+
+  const xPx = (t) => padL + ((t - tMin) / tSpan) * pw;
+  const yTau = (tv) => padT + (1.0 - Math.max(0, Math.min(1, (tv - tauLo) / (tauHi - tauLo)))) * ph;
+  const yEps = (ev) => padT + (1.0 - Math.max(0, Math.min(1, ev))) * ph;
+
+  c.strokeStyle = grid;
+  c.lineWidth = 1;
+  [0, 0.5, 1].forEach((f) => {
+    const py = padT + f * ph;
+    c.beginPath(); c.moveTo(padL, py); c.lineTo(padL + pw, py); c.stroke();
+  });
+  c.strokeRect(padL, padT, pw, ph);
+
+  // Porosity trace (dashed right axis)
+  c.save();
+  c.strokeStyle = epsCol;
+  c.lineWidth = 1.6;
+  c.setLineDash([4, 3]);
+  c.beginPath();
+  pts.forEach((p, idx) => {
+    const px = xPx(p.threshold), py = yEps(p.porosity);
+    if (idx === 0) c.moveTo(px, py); else c.lineTo(px, py);
+  });
+  c.stroke();
+  c.restore();
+
+  // Tortuosity factor trace (solid left axis)
+  c.strokeStyle = tauCol;
+  c.lineWidth = 2.2;
+  c.beginPath();
+  let started = false;
+  pts.forEach((p) => {
+    if (!p.percolating) { started = false; return; }
+    const px = xPx(p.threshold), py = yTau(p.tau);
+    if (!started) { c.moveTo(px, py); started = true; } else c.lineTo(px, py);
+  });
+  c.stroke();
+
+  const hitMarkers = [];
+  pts.forEach((p) => {
+    const px = xPx(p.threshold);
+    const py = p.percolating ? yTau(p.tau) : (padT + 6);
+    const isSel = activeThr !== null && Math.abs(p.threshold - activeThr) <= 1;
+    c.beginPath();
+    c.arc(px, py, isSel ? 5.2 : 3.8, 0, Math.PI * 2);
+    c.fillStyle = p.percolating ? (isSel ? "#F59E0B" : tauCol) : "#EF4444";
+    c.fill();
+    c.strokeStyle = "#FFFFFF";
+    c.lineWidth = 1.2;
+    c.stroke();
+    hitMarkers.push({ px, py, point: p });
+
+    c.font = "9.5px IBM Plex Mono, monospace";
+    c.fillStyle = muted;
+    c.fillText(String(p.threshold), px - 8, h - 7);
+  });
+
+  c.font = "600 9.5px IBM Plex Mono, monospace";
+  c.fillStyle = tauCol;
+  c.fillText(tauHi.toFixed(2), 3, padT + 8);
+  c.fillText(tauLo.toFixed(2), 3, padT + ph);
+  c.fillText("τ_Z", 6, padT + ph * 0.52);
+
+  c.fillStyle = epsCol;
+  c.fillText("100%", padL + pw + 3, padT + 8);
+  c.fillText("0%", padL + pw + 4, padT + ph);
+  c.fillStyle = fg;
+  c.font = "600 9.5px IBM Plex Sans, sans-serif";
+  c.fillText("Click marker to inspect T in 3D", padL + 4, padT + 10);
+
+  return hitMarkers;
+}
+

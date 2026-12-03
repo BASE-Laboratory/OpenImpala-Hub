@@ -32,7 +32,7 @@ def make_carbon_felt_spec(
         source_kind="carbon_felt",
         label=f"Anisotropic Carbon Felt ({clamping_kpa:.0f} kPa)",
         shape=shape,
-        voxel_size_um=(1.6, 1.6, 1.6),
+        voxel_size_um=(1.30, 1.30, 1.30),
         seed=seed,
         porosity=0.84,
         compression_strain=round(strain, 4),

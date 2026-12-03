@@ -209,7 +209,9 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.6.6 · OpenImpala 5.2.0" in page.locator("aside").inner_text()
+            assert "Hub 0.7.0 · OpenImpala 5.4.0" in page.locator("aside").inner_text()
+            # Strict lazy 3D tab gate (MSc Ch. 8.3): zero 3D renders on Explore boot!
+            assert page.evaluate("window.__oiState.render3dCalls") == 0
 
             # Verify VRFB default boot has zero Li-ion C-rate / GPa / BPX labels (including in SMS mechanics card!)
             page.wait_for_function(
@@ -298,14 +300,23 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
                 timeout=20000,
             )
             assert "NaN" not in page.locator("#mechanics-table").inner_text()
+            # Still zero 3D renders before user opens 3D tab!
+            assert page.evaluate("window.__oiState.render3dCalls") == 0
 
-            # Verify Validation suite: parallel_channels (50% pore, tau_Z = 1.000 PASS) & DLS I12 3D Paganin check
+            # Verify Validation suite: 5 cards including parallel_channels, DLS I12, and SMS analytical elasticity
             page.locator("#top-nav [data-tab='validation']").click()
+            assert page.locator("#guide-cards .guide-card").count() == 5
             page.locator("button[data-preset='parallel_channels']").click()
             page.wait_for_function("() => document.querySelector('#guide-cards')?.innerText.includes('PASS')", timeout=15000)
             eps_par, tau_par = _read_eps_and_tau()
             assert eps_par == pytest.approx(50.0, abs=0.2)
             assert tau_par == pytest.approx(1.000, abs=0.005)
+
+            page.locator("button[data-preset='sms_mechanics']").click()
+            page.wait_for_function(
+                "() => document.querySelector('#guide-cards')?.innerText.includes('Columns E_eff/E_0')",
+                timeout=20000,
+            )
 
             page.locator("button[data-preset='i12_xct']").click()
             page.wait_for_function(
@@ -316,14 +327,28 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             assert 61.5 <= eps_i12 <= 70.0 and 1.55 <= tau_i12 <= 1.88
             assert "disconnected" not in page.locator("#results-table").inner_text()
 
-            # Verify 3D View (solid, volumetric flux + cutoff/ghost sliders, 3D stress), mouse orbit, AND 3440x1440 ultrawide layout
+            # Verify v0.7.0 3D Workbench: Headline Threshold & tau(T) sweep, Flux Streamlines, 3-Way Pore Clusters, Stress, Clip & Ultrawide
             page.locator("#top-nav [data-tab='view3d']").click()
+            page.wait_for_function("() => window.__oiState.render3dCalls >= 1", timeout=20000)
+            assert not page.locator("#card-3d-threshold").evaluate("el => el.classList.contains('hidden')")
+
+            page.locator("#btn-sweep-tau-band").click()
+            page.wait_for_function(
+                "() => !document.querySelector('#btn-sweep-tau-band').disabled && document.querySelector('#tau-band-summary')?.innerText.includes('spread across')",
+                timeout=25000,
+            )
+
             page.locator("[data-mode3d='flux']").click()
-            assert not page.locator("#wrap-3d-cutoff").evaluate("el => el.classList.contains('hidden')")
-            assert not page.locator("#wrap-3d-ghost").evaluate("el => el.classList.contains('hidden')")
-            page.locator("#inp-3d-cutoff").fill("55")
-            page.locator("#inp-3d-cutoff").dispatch_event("input")
-            assert page.locator("#val-3d-cutoff").inner_text() == "55%"
+            assert not page.locator("#card-3d-flux").evaluate("el => el.classList.contains('hidden')")
+            page.locator("#inp-3d-ghost").fill("30")
+            page.locator("#inp-3d-ghost").dispatch_event("input")
+            assert page.locator("#val-3d-ghost").inner_text() == "30%"
+
+            page.locator("[data-mode3d='pores']").click()
+            page.wait_for_function(
+                "() => document.querySelector('#cluster-3d-table')?.innerText.includes('Boundary-truncated')",
+                timeout=15000,
+            )
 
             page.locator("[data-mode3d='stress']").click()
             page.wait_for_function(
@@ -331,13 +356,11 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
                 timeout=20000,
             )
 
-            box3d = page.locator("#canvas-3d").bounding_box()
-            assert box3d is not None
-            page.mouse.move(box3d["x"] + 200, box3d["y"] + 200)
-            page.mouse.down()
-            page.mouse.move(box3d["x"] + 260, box3d["y"] + 180)
-            page.mouse.up()
-            assert page.locator("#val-3d-angle").inner_text() != "38°"
+            page.locator("#inp-clip-x1").fill("75")
+            page.locator("#inp-clip-x1").dispatch_event("input")
+            assert page.locator("#val-clip-x").inner_text() == "0–75%"
+            page.locator("#btn-reset-cuts").click()
+            assert page.locator("#val-clip-x").inner_text() == "0–100%"
 
             page.set_viewport_size({"width": 3440, "height": 1440})
             page.wait_for_timeout(120)
@@ -364,10 +387,12 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             page.locator("#top-nav [data-tab='plan']").click()
             assert "Ω·cm²" in page.locator("#plan-banner").inner_text()
 
-            # Verify Getting started, Cite (BibTeX), and Python modals + Ecosystem footer
-            assert "GitHub (OpenImpala)" in page.locator("footer.hub-footer").inner_text()
+            # Verify Getting started, Cite & Credits (including Ali Humza Butt!), and Python modals + Ecosystem footer
+            footer_txt = page.locator("footer.hub-footer").inner_text()
+            assert "GitHub (OpenImpala)" in footer_txt and "Ali Humza Butt" in footer_txt
             page.locator("#btn-cite-modal").click()
             assert "10.1016/j.softx.2021.100729" in page.locator("#cite-bibtex-box").input_value()
+            assert "Ali Humza Butt" in page.locator("#cite-modal").inner_text()
             page.locator("#btn-close-cite").click()
 
             page.locator("#btn-python-modal").click()

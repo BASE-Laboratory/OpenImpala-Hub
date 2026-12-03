@@ -116,7 +116,6 @@
     .pane-slices-grid {
       display: grid; grid-template-columns: minmax(0, 1fr) 408px; gap: 26px; align-items: start;
     }
-    #pane-view3d { max-width: 1120px; }
     @media (max-width: 1240px) {
       .pane-slices-grid { grid-template-columns: 1fr; }
     }
@@ -192,10 +191,24 @@
     .micrograph-frame canvas {
       width: 100%; aspect-ratio: 15 / 11; height: auto; max-height: 550px; min-height: 320px; display: block; cursor: crosshair;
     }
+    .stage-3d-frame {
+      position: relative; overflow: hidden; background: #0B111B;
+    }
     #canvas-3d {
-      cursor: grab; touch-action: none; aspect-ratio: 16 / 10; height: auto; max-height: 600px; min-height: 360px;
+      cursor: grab; touch-action: none; aspect-ratio: auto; width: 100%; height: 452px; max-height: 540px; min-height: 340px;
     }
     #canvas-3d:active { cursor: grabbing; }
+    #canvas-3d-hud {
+      position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; min-height: 0;
+      pointer-events: none; cursor: default; background: transparent;
+    }
+    .clip-pair-row {
+      display: grid; grid-template-columns: 22px 1fr 1fr 78px; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 11px;
+    }
+    .clip-pair-row input[type="range"] { margin: 0; }
+    .inspector-card {
+      padding: 7px 10px; margin-bottom: 7px; background: var(--well-bg); border: 1px solid var(--rule-soft);
+    }
     .probe-bar {
       width: 100%; padding: 5px 10px; background: #0C1018; color: #CBD5E1;
       font-family: "IBM Plex Mono", monospace; font-size: 11px; border: 1px solid rgba(148,163,184,0.25); border-top: none;
@@ -305,7 +318,7 @@
     <aside>
       <div class="sec-heading">
         <span>Sample &amp; Physics</span>
-        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.6.6 · OpenImpala 5.2.0</span>
+        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.7.0 · OpenImpala 5.4.0</span>
       </div>
       <div class="source-bar" id="source-bar">
         <button class="source-btn active" data-src="generate" type="button">Generate 3D</button>
@@ -437,10 +450,11 @@
           <div>
             <div class="field-head"><span>3D solve region</span></div>
             <select id="inp-roi-side">
-              <option value="full2x" selected>Full scan (pooled)</option>
-              <option value="80">80³ px ROI</option>
-              <option value="64">64³ px ROI</option>
-              <option value="48">48³ px ROI</option>
+              <option value="full2x" selected>Full scan (2× fast)</option>
+              <option value="full1x">Full scan (1× native)</option>
+              <option value="128">128³ px ROI (1×)</option>
+              <option value="96">96³ px ROI (1×)</option>
+              <option value="64">64³ px ROI (1×)</option>
             </select>
           </div>
           <div>
@@ -584,44 +598,172 @@
         </div>
       </div>
 
-      <!-- TAB 2: INTERACTIVE 3D VIEW -->
-      <div id="pane-view3d" class="hidden">
-        <div class="slice-toolbar">
-          <div class="seg-group">
-            <button type="button" class="seg-btn active" data-mode3d="solid">Solid &amp; binder</button>
-            <button type="button" class="seg-btn" data-mode3d="flux">3D flux |J/J₀|</button>
-            <button type="button" class="seg-btn" data-mode3d="stress">3D stress σ_vM</button>
-            <button type="button" class="seg-btn" data-mode3d="pores">Connected vs trapped pores</button>
+      <!-- TAB 2: INTERACTIVE 3D THRESHOLD -> TAU(T) CERTIFICATION & PHYSICS WORKBENCH -->
+      <div id="pane-view3d" class="pane-slices-grid hidden">
+        <!-- Left / Centre 3D WebGL + HUD Stage -->
+        <div>
+          <div class="slice-toolbar">
+            <div class="seg-group">
+              <button type="button" class="seg-btn active" data-mode3d="threshold" title="Interactive 3D greyscale threshold + tortuosity sensitivity certification">Threshold &amp; τ(T)</button>
+              <button type="button" class="seg-btn" data-mode3d="solid">Solid &amp; binder</button>
+              <button type="button" class="seg-btn" data-mode3d="flux">3D flux &amp; streamlines</button>
+              <button type="button" class="seg-btn" data-mode3d="pores">Pore &amp; void clusters</button>
+              <button type="button" class="seg-btn" data-mode3d="stress">3D stress σ_vM</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <div class="seg-group">
+                <button type="button" class="seg-btn" data-cam3d="iso" title="Isometric 3D view">Iso</button>
+                <button type="button" class="seg-btn" data-cam3d="xy" title="Top-down XY in-plane view">XY</button>
+                <button type="button" class="seg-btn" data-cam3d="xz" title="Front XZ through-thickness view">XZ</button>
+                <button type="button" class="seg-btn" data-cam3d="yz" title="Side YZ cross-section view">YZ</button>
+              </div>
+              <button type="button" class="seg-btn" id="btn-3d-ortho" style="border:1px solid var(--rule-strong);" title="Toggle orthographic vs perspective projection">Ortho</button>
+              <button type="button" class="seg-btn" id="btn-3d-reset" style="border:1px solid var(--rule-strong);" title="Reset camera &amp; cutaway ranges">Reset</button>
+            </div>
           </div>
-          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-            <label style="display:inline-flex;align-items:center;gap:5px;">
-              <span>Azimuth</span>
-              <input type="range" id="inp-3d-angle" min="0" max="360" value="38" style="width:86px;" />
-              <span class="readout" id="val-3d-angle">38°</span>
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:5px;">
-              <span>Y cutaway</span>
-              <input type="range" id="inp-3d-clip" min="20" max="100" value="82" style="width:86px;" />
-              <span class="readout" id="val-3d-clip">82%</span>
-            </label>
-            <label id="wrap-3d-cutoff" class="hidden" style="display:inline-flex;align-items:center;gap:5px;" title="Hide low-flux pores below this percentile so interior high-flux bottlenecks shine clearly">
-              <span>Flux cutoff</span>
-              <input type="range" id="inp-3d-cutoff" min="0" max="85" value="45" style="width:82px;" />
-              <span class="readout" id="val-3d-cutoff">45%</span>
-            </label>
-            <label id="wrap-3d-ghost" class="hidden" style="display:inline-flex;align-items:center;gap:5px;" title="Opacity of semi-transparent X-ray Fresnel solid silhouette around the pore network">
-              <span>Solid ghost</span>
-              <input type="range" id="inp-3d-ghost" min="0" max="75" value="26" style="width:82px;" />
-              <span class="readout" id="val-3d-ghost">26%</span>
-            </label>
+
+          <div class="micrograph-frame stage-3d-frame">
+            <canvas id="canvas-3d" width="720" height="480"></canvas>
+            <canvas id="canvas-3d-hud" width="720" height="480"></canvas>
+          </div>
+
+          <div class="stage-caption">
+            <span id="cap-3d-left">3D threshold &amp; tortuosity certification workbench</span>
+            <span class="mono" id="cap-3d-right">—</span>
           </div>
         </div>
-        <div class="micrograph-frame">
-          <canvas id="canvas-3d" width="680" height="500"></canvas>
-        </div>
-        <div class="stage-caption">
-          <span id="cap-3d-left">3D cutaway volume</span>
-          <span class="mono" id="cap-3d-right">—</span>
+
+        <!-- Right Contextual 3D Certification & Cutaway Inspector -->
+        <div>
+          <div class="sec-heading">
+            <span id="insp-3d-heading">Threshold &amp; τ(T) certification</span>
+            <span class="mono" id="insp-3d-sub" style="font-size:10px;opacity:0.8;">Marching Cubes</span>
+          </div>
+
+          <div class="field">
+            <div class="field-head"><span>3D volume source</span></div>
+            <select id="sel-3d-source">
+              <option value="xct_full2x">Public XCT scan · Full FOV (2× fast)</option>
+              <option value="xct_native">Public XCT scan · Selected ROI / Full 1×</option>
+              <option value="active_run">Active solved sample (Explore)</option>
+            </select>
+          </div>
+
+          <!-- Contextual Card 1: Headline Threshold & tau(T) Sensitivity Explorer -->
+          <div id="card-3d-threshold" class="inspector-card">
+            <div class="field-head">
+              <span>3D intensity histogram &amp; band</span>
+              <span class="readout" id="val-3d-thr">T = 128 (±10)</span>
+            </div>
+            <div class="chart-box" style="padding:3px 6px;margin-bottom:6px;">
+              <canvas id="hist-3d-canvas" height="74" title="Click histogram to set threshold T"></canvas>
+            </div>
+            <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:8px;margin-bottom:5px;">
+              <div>
+                <div class="field-head"><span>Threshold T</span><span class="readout" id="val-3d-thr-num">128</span></div>
+                <input type="range" id="inp-3d-thr" min="8" max="248" step="1" value="128" />
+              </div>
+              <div>
+                <div class="field-head"><span>Band ±ΔT</span><span class="readout" id="val-3d-band">±10</span></div>
+                <input type="range" id="inp-3d-band" min="4" max="24" step="2" value="10" />
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:11px;">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" id="chk-3d-invert" /> Invert (extract dark voids/pores)
+              </label>
+              <span class="mono" id="val-3d-ssa-live" style="font-size:10.5px;">SSA: —</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+              <button type="button" class="btn btn-primary" id="btn-sweep-tau-band" style="padding:6px 8px;font-size:11px;">Sweep τ(T) band</button>
+              <button type="button" class="btn" id="btn-commit-3d-thr" style="padding:6px 8px;font-size:11px;">Solve &amp; commit T →</button>
+            </div>
+            <div class="chart-box" style="padding:3px 6px;margin-bottom:3px;">
+              <canvas id="tau-band-canvas" height="100"></canvas>
+            </div>
+            <div class="scale-note" id="tau-band-summary" style="margin:2px 0 0;">Sweep across [T − ΔT .. T + ΔT] to quantify how segmentation threshold uncertainty propagates into tortuosity factor τ_Z.</div>
+          </div>
+
+          <!-- Contextual Card 2: 3D Flux & Streamlines -->
+          <div id="card-3d-flux" class="inspector-card hidden">
+            <div class="field">
+              <div class="field-head"><span>Diffusive streamlines (−D∇φ)</span><span class="readout" id="val-3d-lines">72</span></div>
+              <input type="range" id="inp-3d-lines" min="16" max="160" step="8" value="72" />
+            </div>
+            <div class="field" style="margin-bottom:8px;">
+              <div class="field-head"><span>Solid ghost opacity</span><span class="readout" id="val-3d-ghost">22%</span></div>
+              <input type="range" id="inp-3d-ghost" min="0" max="75" step="2" value="22" />
+            </div>
+            <button type="button" class="btn" id="btn-focus-throat" style="width:100%;margin-bottom:4px;">Focus peak-flux throat (in global field)</button>
+            <div class="scale-note" id="flux-3d-note" style="margin:3px 0 0;">Streamlines use divergence-free RT0 face fluxes seeded proportionally to inlet flux on converged potential fields (|ΔJ/J| &lt; 0.1%).</div>
+          </div>
+
+          <!-- Contextual Card 3: 3-Category Pore & Void Clusters -->
+          <div id="card-3d-pores" class="inspector-card hidden">
+            <table class="results-table" id="cluster-3d-table" style="margin-bottom:8px;font-size:11.5px;"></table>
+            <div style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;margin-bottom:8px;">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="chk-3d-through" checked /> Show through-connected pore network (cyan)
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="chk-3d-bnd-pores" /> Show boundary-truncated pores (amber — cut by ROI box)
+              </label>
+            </div>
+            <div class="field" style="margin-bottom:4px;">
+              <div class="field-head"><span>Min enclosed void volume</span><span class="readout" id="val-3d-min-void">0 µm³</span></div>
+              <input type="range" id="inp-3d-min-void" min="0" max="500" step="5" value="0" />
+            </div>
+          </div>
+
+          <!-- Shared 3D Cutaway, Rim Mask & Opacity Card -->
+          <div class="inspector-card">
+            <div class="field-head" style="margin-bottom:5px;">
+              <span>Cutaway clip box &amp; rim mask</span>
+              <button type="button" class="intro-link-btn" id="btn-reset-cuts" style="font-size:11px;">Reset cuts</button>
+            </div>
+            <div class="clip-pair-row">
+              <strong>X</strong>
+              <input type="range" id="inp-clip-x0" min="0" max="95" value="0" title="X min cut (%)" />
+              <input type="range" id="inp-clip-x1" min="5" max="100" value="100" title="X max cut (%)" />
+              <span class="mono" id="val-clip-x" style="text-align:right;font-size:10px;">0–100%</span>
+            </div>
+            <div class="clip-pair-row">
+              <strong>Y</strong>
+              <input type="range" id="inp-clip-y0" min="0" max="95" value="0" title="Y min cut (%)" />
+              <input type="range" id="inp-clip-y1" min="5" max="100" value="100" title="Y max cut (%)" />
+              <span class="mono" id="val-clip-y" style="text-align:right;font-size:10px;">0–100%</span>
+            </div>
+            <div class="clip-pair-row" style="margin-bottom:6px;">
+              <strong>Z</strong>
+              <input type="range" id="inp-clip-z0" min="0" max="95" value="0" title="Z min cut (%)" />
+              <input type="range" id="inp-clip-z1" min="5" max="100" value="100" title="Z max cut (%)" />
+              <span class="mono" id="val-clip-z" style="text-align:right;font-size:10px;">0–100%</span>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:5px;">
+              <div>
+                <div class="field-head"><span>Rim cutoff (r/R)</span><span class="readout" id="val-3d-rim">Off</span></div>
+                <input type="range" id="inp-3d-rim" min="35" max="100" step="1" value="100" title="Cylindrical radial mask r/R hiding bright capillary walls or cell rims" />
+              </div>
+              <div>
+                <div class="field-head"><span>Surface opacity</span><span class="readout" id="val-3d-opacity">96%</span></div>
+                <input type="range" id="inp-3d-opacity" min="12" max="100" step="2" value="96" />
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" id="chk-3d-slice-plane" /> Show synced 2D Explore slice
+              </label>
+              <button type="button" class="intro-link-btn hidden" id="btn-peel-capillary" style="font-size:10.5px;">Peel capillary (r/R=0.94)</button>
+            </div>
+          </div>
+
+          <!-- 3D Export Row -->
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <button type="button" class="btn" id="btn-export-3d-png" style="padding:6px 8px;">Save 3D PNG</button>
+            <button type="button" class="btn" id="btn-export-3d-stl" style="padding:6px 8px;">Export .STL (µm)</button>
+          </div>
         </div>
       </div>
 
@@ -674,25 +816,26 @@
 
       <!-- TAB 6: VALIDATION SUITE -->
       <div id="pane-validation" class="hidden">
-        <div class="sec-heading"><span>Solver Analytical &amp; Synchrotron Validation Suite</span></div>
-        <p class="scale-note" style="font-size:12px;margin-bottom:12px;">Verify the in-browser 3D finite-volume solver against exact analytical bounds and C++ AMReX <code>OpenImpala 5.2.0</code> reference results.</p>
+        <div class="sec-heading"><span>Solver Analytical, Mechanics &amp; Synchrotron Validation Suite</span></div>
+        <p class="scale-note" style="font-size:12px;margin-bottom:12px;">Verify the in-browser 3D finite-volume transport &amp; staggered-MAC elasticity (<code>SMS</code>) solvers against exact analytical bounds and C++ AMReX <code>OpenImpala 5.4.0</code> reference results.</p>
         <div class="guide-grid" id="guide-cards"></div>
       </div>
     </section>
   </main>
 
-  <!-- Persistent Ecosystem, Install, Citation & Licence Footer -->
+  <!-- Persistent Ecosystem, Install, Citation, Credits & Licence Footer -->
   <footer class="hub-footer">
     <div class="footer-links">
       <a href="https://github.com/BASE-Laboratory/OpenImpala" target="_blank" rel="noopener">GitHub (OpenImpala)</a>
       <a href="https://base-laboratory.github.io/OpenImpala/" target="_blank" rel="noopener">Documentation &amp; Tutorials</a>
       <button type="button" class="pip-pill" id="btn-copy-pip" title="Click to copy pip install command">pip install &quot;openimpala[openmpi]&quot;</button>
       <a href="https://doi.org/10.1016/j.softx.2021.100729" target="_blank" rel="noopener">Paper (SoftwareX DOI)</a>
-      <button type="button" class="intro-link-btn" id="btn-cite-modal">Cite (BibTeX)</button>
+      <button type="button" class="intro-link-btn" id="btn-cite-modal">Cite &amp; Credits</button>
       <a href="https://github.com/BASE-Laboratory/OpenImpala/blob/master/LICENSE" target="_blank" rel="noopener">BSD-3-Clause Licence</a>
     </div>
     <div class="footer-links">
       <a href="https://beamline.science/" target="_blank" rel="noopener">BASE Laboratory (beamline.science)</a>
+      <span style="opacity:0.86;">James Le Houx · Ali Humza Butt · Asif Ali</span>
       <a href="mailto:j.lehoux@greenwich.ac.uk">j.lehoux@greenwich.ac.uk</a>
     </div>
   </footer>
@@ -702,7 +845,7 @@
 <div id="python-modal" class="modal-backdrop hidden">
   <div class="modal-card">
     <div class="sec-heading" style="margin-top:0;">
-      <span>Reproduce &amp; Scale Up in Python (OpenImpala 5.2.0 + basecoat 0.3.0)</span>
+      <span>Reproduce &amp; Scale Up in Python (OpenImpala 5.4.0 + basecoat 0.3.0)</span>
       <button class="btn btn-subtle" id="btn-close-modal" type="button">Close &times;</button>
     </div>
     <p class="scale-note" id="python-modal-note">Solves the active subvolume (or remove the ROI slice to scale to <code>512³–2048³</code> tomograms on multi-core CPU / MPI / CUDA):</p>
@@ -721,19 +864,19 @@
       <span>Getting Started with The OpenImpala Hub</span>
       <button class="btn btn-subtle" id="btn-close-quickstart" type="button">Close &times;</button>
     </div>
-    <p class="scale-note" style="font-size:12px;">The Hub runs a real 3D finite-volume Laplace diffusion solver directly in your browser (subvolumes up to <code>96³</code> in ~1 s) so you can test microstructures before scaling to full <code>1024³+</code> tomograms with Python <code>openimpala</code>.</p>
+    <p class="scale-note" style="font-size:12px;">The Hub runs converged 3D finite-volume Laplace diffusion (`SGS-PCG`) and staggered-MAC linear elasticity (`SMS`) directly in your browser so you can certify tomograms and test microstructures before scaling to <code>1024³+</code> volumes in Python <code>openimpala</code>.</p>
     <div class="steps-list">
       <div class="step-item">
-        <strong>1. Explore 2D flux bottlenecks &amp; 3D cutaways</strong>
-        Drag the <em>Compression pressure</em> slider (or switch to <em>Li-ion cathode</em>) on the left. Bright channels show where diffusive ion flux crowds through narrow pore throats; open the <strong>3D</strong> tab to orbit and slice inside the volume.
+        <strong>1. Certify 3D X-ray CT threshold sensitivity &amp; τ_Z(T)</strong>
+        Open the <strong>3D</strong> tab to sweep thresholds interactively on 3D synchrotron scans alongside the intensity histogram, peel outer capillary walls (`r/R` rim cutoff), and run a 1-click <strong>Sweep τ(T) band</strong> certification curve.
       </div>
       <div class="step-item">
-        <strong>2. Solve real synchrotron X-ray CT scans</strong>
-        Click <strong>Real XCT</strong> in the sidebar to stream Diamond Light Source micro-CT subvolumes (including the <code>451 kPa</code> compressed carbon felt at <code>1.30 µm/px</code>) and compare low vs high compression side-by-side under <strong>Compare</strong>.
+        <strong>2. Explore 2D flux bottlenecks, 3D streamlines &amp; pore clusters</strong>
+        Inspect converged `-D∇φ` 3D streamlines, 3-category pore connectivity (`Through-connected`, `Boundary-truncated`, and `Enclosed internal voids`), and `SMS` von Mises stress maps across `45–451 kPa` carbon felt (`1.30 µm/px`) and `NMC` cathodes.
       </div>
       <div class="step-item">
-        <strong>3. Export verified Python code or upload your own .npy</strong>
-        Click <strong>Python / HPC script</strong> in the top bar for a tested <code>openimpala 5.2.0</code> script (plus one-click <code>.npy</code> export of the active 3D array), or check solver accuracy under <strong>Validation</strong>.
+        <strong>3. Export verified Python code, binary .STL meshes, or upload .npy</strong>
+        Click <strong>Python / HPC script</strong> in the top bar for a tested <code>openimpala</code> script, export calibrated <code>.STL</code> meshes in <code>µm</code>, or verify solver bounds under <strong>Validation</strong>.
       </div>
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;">
@@ -743,15 +886,21 @@
   </div>
 </div>
 
-<!-- Citation (BibTeX) Modal -->
+<!-- Citation & Credits (BibTeX) Modal -->
 <div id="cite-modal" class="modal-backdrop hidden">
   <div class="modal-card">
     <div class="sec-heading" style="margin-top:0;">
-      <span>Cite OpenImpala</span>
+      <span>Cite OpenImpala &amp; Research Credits</span>
       <button class="btn btn-subtle" id="btn-close-cite" type="button">Close &times;</button>
     </div>
-    <p class="scale-note">If you use OpenImpala or the Hub in published research, please cite the SoftwareX solver paper (and the 2023 homogenisation paper when using periodic diffusivity tensors):</p>
-    <textarea id="cite-bibtex-box" readonly style="height:230px;">@article{LeHoux2021OpenImpala,
+    <div class="step-item" style="margin-bottom:10px;font-size:11.5px;line-height:1.45;">
+      <strong>Authors &amp; Research Lineage (BASE Laboratory, University of Greenwich)</strong>
+      <strong>Dr. James Le Houx</strong> (PI — <code>OpenImpala</code>, <code>basecoat</code>, <code>SMS</code> multiphysics solvers &amp; tomogram certification);
+      <strong>Ali Humza Butt</strong> (MSc Dissertation <em>The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data</em>, COMP1252, 2026 — Marching Cubes 3D threshold/histogram workflow, cylindrical <code>r/R</code> rim masking, dual-ended 3-axis clip box &amp; spatial defect clustering);
+      <strong>Asif Ali</strong> (<em>PorousDiff</em> — 3D load-conditioned diffusion synthesis &amp; DLS I12 carbon-felt compression dataset).
+    </div>
+    <p class="scale-note">If you use OpenImpala or the Hub in published research, please cite:</p>
+    <textarea id="cite-bibtex-box" readonly style="height:225px;">@article{LeHoux2021OpenImpala,
   title   = {{OpenImpala}: {OPEN} source {IMage} based {PArallisable} {Linear} {Algebra} solver},
   author  = {Le Houx, James and Kramer, Denis},
   year    = {2021},
@@ -769,6 +918,14 @@
   volume  = {150},
   pages   = {71--88},
   doi     = {10.1007/s11242-023-01993-7}
+}
+
+@mastersthesis{Butt2026BatteryExplorer,
+  title   = {The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data},
+  author  = {Butt, Ali Humza},
+  year    = {2026},
+  school  = {University of Greenwich},
+  note    = {MSc Dissertation (COMP1252), supervised by James Le Houx}
 }</textarea>
     <div style="display:flex;gap:10px;justify-content:flex-end;">
       <button class="btn btn-primary" id="btn-copy-bibtex" type="button" style="width:auto;">Copy BibTeX</button>
@@ -776,6 +933,6 @@
   </div>
 </div>
 
-<script type="module" src="./js/app.js?v=0.6.6"></script>
+<script type="module" src="./js/app.js?v=0.7.0"></script>
 </body>
 </html>

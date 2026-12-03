@@ -88,7 +88,9 @@ export const XCT_DATASETS = {
     shape: [48, 400, 400],
     chunks: [8, 400, 400],
     defaultRoiMode: "full2x",
-    defaultRoiCenter: [200, 195],
+    defaultRoiCenter: [171, 235],
+    rimCirclePx: [171, 235, 152],
+    recommendedRimCutoff: 0.94,
     defaultSegMode: "curated_3d",
     curatedSegLabel: "3D-TV Otsu (T = 110)",
     displayThresholds: [110],
@@ -111,7 +113,7 @@ export const XCT_DATASETS = {
     voxUm: 1.0,
     shape: [100, 100, 100],
     chunks: [25, 100, 100],
-    defaultRoiMode: "64",
+    defaultRoiMode: "full1x",
     defaultSegMode: "curated_3d",
     curatedSegLabel: "Exact binary reference",
     displayThresholds: [125],
@@ -129,8 +131,9 @@ export const XCT_DATASETS = {
 };
 
 const chunkCache = new Map();
+const vol3dPreviewCache = new Map();
 const globalThreshCache = new Map();
-const ZARR_ASSET_VER = "0.6.6";
+const ZARR_ASSET_VER = "0.7.0";
 
 export async function inflateZlibBytes(u8) {
   for (const fmt of ["deflate", "deflate-raw"]) {
@@ -737,24 +740,33 @@ export function segmentVolume3D(rawVol, nz, ny, nx, ds, {
 }
 
 /**
- * Compute pixel bounding box `[x0, y0, wx, wy, wz, poolStride]` for any `roiMode` (`"full2x"`, `"48"`, `"64"`, `"80"`).
+ * Compute pixel bounding box `[x0, y0, wx, wy, wz, poolStride]` for `roiMode`
+ * (`"full2x"`, `"full1x"`, `"128"`, `"96"`, `"80"`, `"64"`).
  */
-export function resolveXctRoiWindow(ds, { cx, cy, cz, roiMode = "64" } = {}) {
+export function resolveXctRoiWindow(ds, { cx, cy, cz, roiMode = "full2x" } = {}) {
   const [nzFull, nyFull, nxFull] = ds.shape;
-  if (roiMode === "full2x") {
-    const stride = (nxFull >= 280 && nyFull >= 280) ? 3 : 2;
-    const maxSpanXY = stride * 96;
-    const wy = Math.min(Math.floor(nyFull / stride) * stride, maxSpanXY);
-    const wx = Math.min(Math.floor(nxFull / stride) * stride, maxSpanXY);
-    const wz = Math.floor(Math.min(nzFull, stride * 64) / stride) * stride;
+  if (roiMode === "full1x") {
+    const wx = Math.min(nxFull, 192);
+    const wy = Math.min(nyFull, 192);
+    const wz = Math.min(nzFull, 128);
     const defCx = cx ?? (ds.defaultRoiCenter ? ds.defaultRoiCenter[0] : Math.floor(nxFull / 2));
     const defCy = cy ?? (ds.defaultRoiCenter ? ds.defaultRoiCenter[1] : Math.floor(nyFull / 2));
     const x0 = Math.max(0, Math.min(nxFull - wx, Math.round(defCx - wx / 2)));
     const y0 = Math.max(0, Math.min(nyFull - wy, Math.round(defCy - wy / 2)));
     const z0 = Math.max(0, Math.min(nzFull - wz, Math.round((cz ?? Math.floor(nzFull / 2)) - wz / 2)));
+    return { x0, y0, z0, wx, wy, wz, poolStride: 1 };
+  }
+  if (roiMode === "full2x") {
+    const stride = (nxFull <= 112 && nyFull <= 112 && nzFull <= 112) ? 1 : ((nxFull >= 280 && nyFull >= 280) ? 3 : 2);
+    const wy = Math.floor(nyFull / stride) * stride;
+    const wx = Math.floor(nxFull / stride) * stride;
+    const wz = stride === 1 ? nzFull : Math.floor(Math.min(nzFull, stride * 64) / stride) * stride;
+    const x0 = Math.floor((nxFull - wx) / 2);
+    const y0 = Math.floor((nyFull - wy) / 2);
+    const z0 = Math.max(0, Math.min(nzFull - wz, Math.round((cz ?? Math.floor(nzFull / 2)) - wz / 2)));
     return { x0, y0, z0, wx, wy, wz, poolStride: stride };
   }
-  const side = parseInt(roiMode, 10) || 64;
+  const side = parseInt(roiMode, 10) || 96;
   const wz = Math.min(nzFull, side);
   const wy = Math.min(nyFull, side);
   const wx = Math.min(nxFull, side);
@@ -762,6 +774,99 @@ export function resolveXctRoiWindow(ds, { cx, cy, cz, roiMode = "64" } = {}) {
   const y0 = Math.max(0, Math.min(nyFull - wy, Math.round((cy ?? Math.floor(nyFull / 2)) - wy / 2)));
   const x0 = Math.max(0, Math.min(nxFull - wx, Math.round((cx ?? Math.floor(nxFull / 2)) - wx / 2)));
   return { x0, y0, z0, wx, wy, wz, poolStride: 1 };
+}
+
+/**
+ * Stream & cache a 3D greyscale XCT volume (`full2x`, `full1x`, or `1x` ROI) + 256-bin 3D histogram
+ * + calibrated physical bounds & cylindrical rim circle (`circleUm`) for the 3D Threshold Explorer.
+ */
+export async function fetchXctVolume3D(dsKey, {
+  cx, cy, cz,
+  roiMode = "full2x"
+} = {}) {
+  const ds = XCT_DATASETS[dsKey] || XCT_DATASETS.dls_i12_451;
+  const win = resolveXctRoiWindow(ds, { cx, cy, cz, roiMode });
+  const { x0, y0, z0, wx, wy, wz, poolStride } = win;
+  const cacheKey = `${ds.key}|${x0},${y0},${z0}|${wx},${wy},${wz}|${poolStride}`;
+  if (vol3dPreviewCache.has(cacheKey)) {
+    return vol3dPreviewCache.get(cacheKey);
+  }
+
+  const [chunkZ, chunkY, chunkX] = ds.chunks;
+  const raw1x = new Uint8Array(wz * wy * wx);
+  let phase1x = new Uint8Array(wz * wy * wx);
+  let hasCurated = true;
+
+  const izStart = Math.floor(z0 / chunkZ);
+  const izEnd = Math.floor((z0 + wz - 1) / chunkZ);
+  for (let iz = izStart; iz <= izEnd; iz++) {
+    const [imgChunk, lblChunk] = await Promise.all([
+      fetchZarrChunk(ds.store, iz, 0, 0),
+      fetchZarrChunk(ds.store, iz, 0, 0, "labels/phase").catch(() => null)
+    ]);
+    if (!lblChunk) hasCurated = false;
+    const zChunkBase = iz * chunkZ;
+    const zBeg = Math.max(z0, zChunkBase);
+    const zFin = Math.min(z0 + wz, zChunkBase + chunkZ);
+    for (let z = zBeg; z < zFin; z++) {
+      const lz = z - zChunkBase;
+      const dstZ = z - z0;
+      for (let r = 0; r < wy; r++) {
+        const srcOff = lz * chunkY * chunkX + (y0 + r) * chunkX + x0;
+        const dstOff = dstZ * wy * wx + r * wx;
+        raw1x.set(imgChunk.buf.subarray(srcOff, srcOff + wx), dstOff);
+        if (hasCurated && lblChunk) {
+          phase1x.set(lblChunk.buf.subarray(srcOff, srcOff + wx), dstOff);
+        }
+      }
+    }
+  }
+
+  const pooledRaw = poolGreyscaleBlockMean(raw1x, wz, wy, wx, poolStride);
+  const pooledPhase = hasCurated ? poolPhaseMajority3D(phase1x, wz, wy, wx, poolStride).data : null;
+  const voxUm = ds.voxUm * poolStride;
+  const { nz, ny, nx } = pooledRaw;
+
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < pooledRaw.data.length; i++) {
+    hist[pooledRaw.data[i]]++;
+  }
+  const otsuThr = ds.globalThresholdHint || computeOtsuThresholdU8(pooledRaw.data);
+
+  // Fitted cylindrical disc / capillary circle in local subvolume physical coordinates [um]
+  let circleUm;
+  if (ds.rimCirclePx) {
+    const [cPxX, cPxY, rPx] = ds.rimCirclePx;
+    circleUm = {
+      cxUm: (cPxX - x0) * ds.voxUm,
+      cyUm: (cPxY - y0) * ds.voxUm,
+      rUm: rPx * ds.voxUm
+    };
+  } else {
+    circleUm = {
+      cxUm: 0.5 * nx * voxUm,
+      cyUm: 0.5 * ny * voxUm,
+      rUm: 0.5 * Math.min(nx, ny) * voxUm
+    };
+  }
+
+  const out = {
+    dsKey: ds.key,
+    ds,
+    rawVol: pooledRaw.data,
+    curatedPhase: pooledPhase,
+    nz, ny, nx,
+    voxUm,
+    poolStride,
+    bounds: { z0, z1: z0 + wz, y0, y1: y0 + wy, x0, x1: x0 + wx },
+    originUm: [0.0, 0.0, 0.0], // local physical box [0..Lx, 0..Ly, 0..Lz] with offset shown in readout
+    globalOriginUm: [z0 * ds.voxUm, y0 * ds.voxUm, x0 * ds.voxUm],
+    circleUm,
+    hist,
+    otsuThr
+  };
+  vol3dPreviewCache.set(cacheKey, out);
+  return out;
 }
 
 export async function extractXctRoiPhaseVolume(dsKey, {

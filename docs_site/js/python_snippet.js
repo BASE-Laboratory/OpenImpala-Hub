@@ -220,7 +220,7 @@ export function buildBpxJson(run) {
   return JSON.stringify({
     Header: {
       BPX: 1.0,
-      Title: `OpenImpala Hub 0.6.4 · OpenImpala 5.2.0 — ${run.label}`,
+      Title: `OpenImpala Hub 0.7.0 · OpenImpala 5.4.0 — ${run.label}`,
       Model: "DFN",
       Provenance: run.provenance
     },
@@ -248,8 +248,8 @@ export function buildBpxJson(run) {
 
 export function buildTransportMetricsJson(run) {
   const payload = {
-    schema: "openimpala_hub.transport_summary.v0.6.4",
-    openimpala_version: "5.2.0",
+    schema: "openimpala_hub.transport_summary.v0.7.0",
+    openimpala_version: "5.4.0",
     label: run.label,
     material_class: run.materialClass,
     provenance: run.provenance,
@@ -258,6 +258,10 @@ export function buildTransportMetricsJson(run) {
     transport: {
       porosity: Number(run.porosity.toFixed(5)),
       connected_pore_fraction: Number(run.openFrac.toFixed(5)),
+      through_connected_pore_fraction: Number((run.throughFrac ?? run.openFrac).toFixed(5)),
+      boundary_truncated_pore_fraction: Number((run.boundaryTruncatedFrac ?? 0).toFixed(5)),
+      enclosed_internal_void_fraction: Number((run.enclosedVoidFrac ?? run.trappedFrac).toFixed(5)),
+      enclosed_void_cluster_count: run.enclosedClusterCount ?? 0,
       trapped_pore_fraction: Number(run.trappedFrac.toFixed(5)),
       tortuosity_factor_z: run.tau > 50 ? null : Number(run.tau.toFixed(4)),
       tortuosity_factor_x: run.tauX > 50 ? null : Number(run.tauX.toFixed(4)),
@@ -265,7 +269,10 @@ export function buildTransportMetricsJson(run) {
       anisotropy_ratio_z_xy: Number(run.anisotropyRatio.toFixed(4)),
       effective_diffusivity_ratio_z: Number(run.dEff.toFixed(5)),
       solid_conductivity_ratio_z: Number(run.sigmaZ.toFixed(5)),
+      flux_balance_mismatch_z: Number((run.fluxMismatchZ ?? 0).toFixed(6)),
       specific_surface_area_um_inv: Number((run.ssaInvUm || 0).toFixed(5)),
+      specific_surface_area_mesh_um_inv: Number((run.ssaMeshInvUm ?? run.ssaInvUm ?? 0).toFixed(5)),
+      specific_surface_area_voxel_um_inv: Number((run.ssaVoxelInvUm ?? run.ssaInvUm ?? 0).toFixed(5)),
       specific_surface_area_m_inv: Math.round((run.ssaInvUm || 0) * 1e6),
       permeability_um2: Number((run.permUm2 || 0).toFixed(3))
     }

@@ -11,7 +11,7 @@
  * 4. `fitMatern52GaussianProcess`: Matérn-5/2 GP posterior + Expected Improvement (`EI`) over `ASR_eff [Ω·cm²]`.
  */
 
-import { strainFromClampingKpa } from "./generators.js?v=0.6.6";
+import { strainFromClampingKpa } from "./generators.js?v=0.7.0";
 
 const FARADAY = 96485.3321;
 const THERMAL_V = (8.3144626 * 298.15) / FARADAY; // ~0.025693 V
