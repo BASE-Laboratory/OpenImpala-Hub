@@ -57,11 +57,15 @@ def test_voxel_scale_single_source_of_truth_and_nexus_inspector(tmp_path: Path) 
     assert MicrostructureSpec(source_kind="carbon_felt").voxel_size_um == pytest.approx((1.30, 1.30, 1.30), abs=1e-6)
     assert make_carbon_felt_spec().voxel_size_um == pytest.approx((1.30, 1.30, 1.30), abs=1e-6)
 
-    # Ensure README.md and CITATION.cff credit Ali Humza Butt and carry zero stale 1.6 um I12 claims
+    # Ensure README.md, CITATION.cff, and pyproject.toml credit Peter Soar, Ali Humza Butt, Asif Ali & Calum Green
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     citation = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
-    assert "Ali Humza Butt" in readme
-    assert "Butt" in citation and "Humza" in citation
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    for doc in (readme, citation, pyproject):
+        assert "Soar" in doc and "Peter" in doc
+        assert "Butt" in doc and "Humza" in doc
+        assert "Calum" in doc and "Green" in doc
+        assert "Sharif" not in doc
     assert "1.6 µm/px" not in readme and "1.6 um/px" not in readme
 
     # Verify NeXus inspector handles both raw NXtomo detector headers and Savu process lists

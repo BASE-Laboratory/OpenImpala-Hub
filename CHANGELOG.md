@@ -1,5 +1,12 @@
 # Changelog
 
+## `v0.7.2` — 2026-12-09
+
+### Ecosystem Attribution & Live-Presentation Polish
+- **Contributors & Attribution:** Added **Peter Soar** (`SMS` 3D staggered-MAC voxel finite-volume linear elasticity solver & `basecoat`) and **Calum Green** (`basecoat`, `X-FUSE`, `OpenLSR-X`, and the bundled DLS `I13-2` Zeolite 13X dataset) across the persistent footer, `Cite & Credits` modal (including `@software{Soar2026SMS}` BibTeX), `CITATION.cff`, `pyproject.toml`, and `README.md`.
+- **Seamless 3D XCT Mode Switching & Capillary Rim Commit:** Switching from `Threshold & τ(T)` to `3D flux & streamlines`, `Pore & void clusters`, `3D stress σ_vM`, or `Solid & binder` while inspecting a public XCT scan now auto-solves that scan on demand in the Web Worker (keeping `#sample-subtitle` and `#sel-3d-source` strictly synced), and `Solve & commit T →` now preserves the cylindrical `r/R` capillary rim mask.
+- **Modal & Validation Polish:** Replaced raw markdown backticks in `#quickstart-modal` with `<code>` tags, synced `OpenImpala 5.4.0` / `Hub 0.7.2` across exported Python scripts and BPX/metrics JSON, and added a 1-click `Run all 5 checks` action to the `Validation` tab.
+
 ## `v0.7.1` — 2026-12-03
 
 ### GPU WebGL2 Full 3D Volumetric Ray-Casting & Continuous 3D Flux Field

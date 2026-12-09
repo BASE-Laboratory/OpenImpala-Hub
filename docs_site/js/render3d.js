@@ -21,8 +21,8 @@ import {
   CLUSTER_THROUGH,
   CLUSTER_BOUNDARY_TRUNCATED,
   CLUSTER_ENCLOSED_VOID
-} from "./marching_cubes.js?v=0.7.1";
-import { renderVolume3D as renderVolume3DFallback } from "./render3d_fallback.js?v=0.7.1";
+} from "./marching_cubes.js?v=0.7.2";
+import { renderVolume3D as renderVolume3DFallback } from "./render3d_fallback.js?v=0.7.2";
 
 // Perceptually uniform scientific palettes (Viridis, Inferno, Magma — Crameri / MPL)
 const VIRIDIS_STOPS = [
@@ -1070,7 +1070,7 @@ class Scientific3DStage {
 
     const circleUm = useRawSource
       ? rawVol3d.circleUm
-      : { cxUm: 0.5 * Lx, cyUm: 0.5 * Ly, rUm: 0.5 * Math.min(Lx, Ly) };
+      : (run?.circleUm || { cxUm: 0.5 * Lx, cyUm: 0.5 * Ly, rUm: 0.5 * Math.min(Lx, Ly) });
 
     const srcTag = useRawSource
       ? `raw_${rawVol3d.dsKey}_${nx}x${ny}x${nz}_${rawVol3d.bounds.x0}_${rawVol3d.bounds.y0}_${rawVol3d.bounds.z0}`
@@ -1267,7 +1267,7 @@ class Scientific3DStage {
 
     const circleUm = useRawSource
       ? rawVol3d.circleUm
-      : { cxUm: 0.5 * Lx, cyUm: 0.5 * Ly, rUm: 0.5 * Math.min(Lx, Ly) };
+      : (run?.circleUm || { cxUm: 0.5 * Lx, cyUm: 0.5 * Ly, rUm: 0.5 * Math.min(Lx, Ly) });
 
     const makeLitMat = (hex, role = "primary", vertexColors = false) => new THREE.MeshStandardMaterial({
       color: vertexColors ? 0xffffff : hex,
@@ -1754,7 +1754,7 @@ class Scientific3DStage {
     return out.toDataURL("image/png");
   }
 
-  exportCurrentStlBytes(label = "OpenImpala-Hub v0.7.1") {
+  exportCurrentStlBytes(label = "OpenImpala-Hub v0.7.2") {
     let iso = this.lastExportableIso;
     if ((!iso || !iso.triangleCount) && this.lastRenderOpts) {
       const o = this.lastRenderOpts;
@@ -1772,7 +1772,9 @@ class Scientific3DStage {
         const src = r.sdf || Uint8Array.from(r.phase, (p) => (p > 0 ? 1 : 0));
         iso = extractIsosurface3D(src, r.nz, r.ny, r.nx, {
           threshold: r.sdf ? 0.0 : 0.5,
-          spacingUm: r.voxUm
+          spacingUm: r.voxUm,
+          rimCutoff: o.rimCutoff ?? 1.0,
+          circleUm: r.circleUm || null
         });
       }
     }

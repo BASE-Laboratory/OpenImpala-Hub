@@ -5,7 +5,7 @@
  * and 3D Bottleneck (`zoomRoi`) Locator.
  */
 
-import { computeMarchingCubesSsa } from "./marching_cubes.js?v=0.7.1";
+import { computeMarchingCubesSsa } from "./marching_cubes.js?v=0.7.2";
 
 export function poolPhase2x(phase, nz, ny, nx) {
   const hz = nz >> 1, hy = ny >> 1, hx = nx >> 1;

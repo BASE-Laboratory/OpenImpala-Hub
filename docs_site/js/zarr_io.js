@@ -133,7 +133,7 @@ export const XCT_DATASETS = {
 const chunkCache = new Map();
 const vol3dPreviewCache = new Map();
 const globalThreshCache = new Map();
-const ZARR_ASSET_VER = "0.7.0";
+const ZARR_ASSET_VER = "0.7.2";
 
 export async function inflateZlibBytes(u8) {
   for (const fmt of ["deflate", "deflate-raw"]) {

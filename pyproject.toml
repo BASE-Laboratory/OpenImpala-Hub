@@ -4,15 +4,17 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openimpala-hub"
-version = "0.7.1"
+version = "0.7.2"
 description = "Interactive web platform coupling 3D microstructure synthesis, OpenImpala transport & SMS mechanics solves, cell electrochemistry, volumetric visualisation, and autonomous experiment steering."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [
   { name = "James Le Houx", email = "j.lehoux@greenwich.ac.uk" },
+  { name = "Peter Soar", email = "p.soar@gre.ac.uk" },
   { name = "Ali Humza Butt" },
   { name = "Asif Ali" },
+  { name = "Calum Green" },
 ]
 maintainers = [
   { name = "James Le Houx", email = "j.lehoux@greenwich.ac.uk" },
