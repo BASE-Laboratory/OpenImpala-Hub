@@ -209,7 +209,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.7.1 · OpenImpala 5.4.0" in page.locator("aside").inner_text()
+            assert "Hub 0.7.2 · OpenImpala 5.4.0" in page.locator("aside").inner_text()
             # Strict lazy 3D tab gate (MSc Ch. 8.3): zero 3D renders on Explore boot!
             assert page.evaluate("window.__oiState.render3dCalls") == 0
 
@@ -410,17 +410,31 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             page.locator("#top-nav [data-tab='plan']").click()
             assert "Ω·cm²" in page.locator("#plan-banner").inner_text()
 
-            # Verify Getting started, Cite & Credits (including Ali Humza Butt!), and Python modals + Ecosystem footer
+            # Verify Getting started (zero raw backticks!), Cite & Credits (Peter Soar, Ali Humza Butt, Calum Green, zero Sharif), and Python 5.4.0 modal + Ecosystem footer
+            page.locator("#btn-open-quickstart").click()
+            qs_txt = page.locator("#quickstart-modal").inner_text()
+            assert "`" not in qs_txt and "SGS-PCG" in qs_txt
+            page.locator("#btn-close-quickstart").click()
+
             footer_txt = page.locator("footer.hub-footer").inner_text()
-            assert "GitHub (OpenImpala)" in footer_txt and "Ali Humza Butt" in footer_txt
+            assert "GitHub (OpenImpala)" in footer_txt and "GitHub (Hub)" in footer_txt
+            for expected_name in ("Peter Soar", "Ali Humza Butt", "Asif Ali", "Calum Green"):
+                assert expected_name in footer_txt
+            assert "Sharif" not in footer_txt
+
             page.locator("#btn-cite-modal").click()
-            assert "10.1016/j.softx.2021.100729" in page.locator("#cite-bibtex-box").input_value()
-            assert "Ali Humza Butt" in page.locator("#cite-modal").inner_text()
+            cite_bib = page.locator("#cite-bibtex-box").input_value()
+            cite_txt = page.locator("#cite-modal").inner_text()
+            assert "10.1016/j.softx.2021.100729" in cite_bib and "Soar2026SMS" in cite_bib
+            for expected_name in ("Peter Soar", "Ali Humza Butt", "Asif Ali", "Calum Green"):
+                assert expected_name in cite_txt
+            assert "Sharif" not in cite_txt
             page.locator("#btn-close-cite").click()
 
             page.locator("#btn-python-modal").click()
             py_code = page.locator("#python-code-box").input_value()
             assert "with oi.Session():" in py_code and "read_tiff_stack" not in py_code
+            assert "OpenImpala 5.4.0" in py_code and "OpenImpala 5.2" not in py_code
             page.locator("#btn-close-modal").click()
 
             # Verify Real XCT live segmentation preview (accurate native subtitle!) & 3-phase NMC Cathode Nano-CT solve stays on XY slice!

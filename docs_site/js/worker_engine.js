@@ -11,23 +11,23 @@ import {
   generateBicontinuousSpinodal3D,
   generateValidationPhantom3D,
   buildSmoothSdfFromPhase
-} from "./generators.js?v=0.7.1";
+} from "./generators.js?v=0.7.2";
 import {
   poolPhase2x,
   solveAxisLaplacePCG,
   solveSolidBackbonePCG,
   computeSpecificSurfaceAreaAndBottleneck
-} from "./pcg_solver.js?v=0.7.1";
+} from "./pcg_solver.js?v=0.7.2";
 import {
   computeMarchingCubesSsa,
   labelPoreClusters3D
-} from "./marching_cubes.js?v=0.7.1";
+} from "./marching_cubes.js?v=0.7.2";
 import {
   evaluateVrfbFlowElectrode,
   evaluateElectrochemistry,
   computePorousBedEstimates
-} from "./electrochem.js?v=0.7.1";
-import { evaluateSmsMechanics3D } from "./sms_solver.js?v=0.7.1";
+} from "./electrochem.js?v=0.7.2";
+import { evaluateSmsMechanics3D } from "./sms_solver.js?v=0.7.2";
 
 export function executeSmsOnlySync(job, onProgress = null) {
   if (onProgress) onProgress("Solving 3D SMS staggered MAC elasticity...");

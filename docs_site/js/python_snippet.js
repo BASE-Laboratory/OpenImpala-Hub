@@ -1,8 +1,8 @@
 /**
- * Verified Python (`openimpala==5.2.0` + `basecoat==0.3.0`) reproduction script generator
+ * Verified Python (`openimpala>=5.4.0` + `basecoat==0.3.0`) reproduction script generator
  * and material-locked JSON exporters (`Faraday BPX v1.0` for Li-ion cathodes; transport + VRFB JSON for felt/XCT).
  *
- * Every branch of `buildPythonReproduceScript(run)` is executed against `openimpala==5.2.0` in CI (`pytest`).
+ * Every branch of `buildPythonReproduceScript(run)` is executed against `openimpala` in CI (`pytest`).
  */
 
 export function buildPythonReproduceScript(run) {
@@ -10,7 +10,7 @@ export function buildPythonReproduceScript(run) {
   const voxM = (voxUm * 1e-6).toExponential(3);
   const nz = run.nz || 64, ny = run.ny || 64, nx = run.nx || 64;
   const seed = run.seed ?? 42;
-  let headerNote = `Reproduce '${run.label}' (${nx}x${ny}x${nz} subvolume @ ${voxUm.toFixed(2)} um/px) with OpenImpala 5.2.`;
+  let headerNote = `Reproduce '${run.label}' (${nx}x${ny}x${nz} subvolume @ ${voxUm.toFixed(2)} um/px) with OpenImpala 5.4.0.`;
   let loadBlock = "";
 
   if (run.provenance === "benchmark_xct" && run.xctKey) {
@@ -181,7 +181,7 @@ export function buildPythonReproduceScript(run) {
 
   return [
     `"""${headerNote}"""`,
-    `# pip install "openimpala>=5.2.0" "git+https://github.com/BASE-Laboratory/basecoat.git@v0.3.0"`,
+    `# pip install "openimpala>=5.4.0" "git+https://github.com/BASE-Laboratory/basecoat.git@v0.3.0"`,
     `import importlib.util`,
     `from pathlib import Path`,
     `import numpy as np`,
@@ -220,7 +220,7 @@ export function buildBpxJson(run) {
   return JSON.stringify({
     Header: {
       BPX: 1.0,
-      Title: `OpenImpala Hub 0.7.0 · OpenImpala 5.4.0 — ${run.label}`,
+      Title: `OpenImpala Hub 0.7.2 · OpenImpala 5.4.0 — ${run.label}`,
       Model: "DFN",
       Provenance: run.provenance
     },
@@ -248,7 +248,7 @@ export function buildBpxJson(run) {
 
 export function buildTransportMetricsJson(run) {
   const payload = {
-    schema: "openimpala_hub.transport_summary.v0.7.0",
+    schema: "openimpala_hub.transport_summary.v0.7.2",
     openimpala_version: "5.4.0",
     label: run.label,
     material_class: run.materialClass,

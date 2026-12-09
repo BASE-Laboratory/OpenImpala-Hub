@@ -318,7 +318,7 @@
     <aside>
       <div class="sec-heading">
         <span>Sample &amp; Physics</span>
-        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.7.1 · OpenImpala 5.4.0</span>
+        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.7.2 · OpenImpala 5.4.0</span>
       </div>
       <div class="source-bar" id="source-bar">
         <button class="source-btn active" data-src="generate" type="button">Generate 3D</button>
@@ -842,7 +842,10 @@
 
       <!-- TAB 6: VALIDATION SUITE -->
       <div id="pane-validation" class="hidden">
-        <div class="sec-heading"><span>Solver Analytical, Mechanics &amp; Synchrotron Validation Suite</span></div>
+        <div class="sec-heading">
+          <span>Solver Analytical, Mechanics &amp; Synchrotron Validation Suite</span>
+          <button class="btn" id="btn-run-all-validation" type="button" style="font-family:'Montserrat',sans-serif;padding:5px 10px;font-size:11px;">Run all 5 checks</button>
+        </div>
         <p class="scale-note" style="font-size:12px;margin-bottom:12px;">Verify the in-browser 3D finite-volume transport &amp; staggered-MAC elasticity (<code>SMS</code>) solvers against exact analytical bounds and C++ AMReX <code>OpenImpala 5.4.0</code> reference results.</p>
         <div class="guide-grid" id="guide-cards"></div>
       </div>
@@ -853,6 +856,7 @@
   <footer class="hub-footer">
     <div class="footer-links">
       <a href="https://github.com/BASE-Laboratory/OpenImpala" target="_blank" rel="noopener">GitHub (OpenImpala)</a>
+      <a href="https://github.com/BASE-Laboratory/OpenImpala-Hub" target="_blank" rel="noopener">GitHub (Hub)</a>
       <a href="https://base-laboratory.github.io/OpenImpala/" target="_blank" rel="noopener">Documentation &amp; Tutorials</a>
       <button type="button" class="pip-pill" id="btn-copy-pip" title="Click to copy pip install command">pip install &quot;openimpala[openmpi]&quot;</button>
       <a href="https://doi.org/10.1016/j.softx.2021.100729" target="_blank" rel="noopener">Paper (SoftwareX DOI)</a>
@@ -861,7 +865,7 @@
     </div>
     <div class="footer-links">
       <a href="https://beamline.science/" target="_blank" rel="noopener">BASE Laboratory (beamline.science)</a>
-      <span style="opacity:0.86;">James Le Houx · Ali Humza Butt · Asif Ali</span>
+      <span style="opacity:0.86;">James Le Houx · Peter Soar · Ali Humza Butt · Asif Ali · Calum Green</span>
       <a href="mailto:j.lehoux@greenwich.ac.uk">j.lehoux@greenwich.ac.uk</a>
     </div>
   </footer>
@@ -890,15 +894,15 @@
       <span>Getting Started with The OpenImpala Hub</span>
       <button class="btn btn-subtle" id="btn-close-quickstart" type="button">Close &times;</button>
     </div>
-    <p class="scale-note" style="font-size:12px;">The Hub runs converged 3D finite-volume Laplace diffusion (`SGS-PCG`) and staggered-MAC linear elasticity (`SMS`) directly in your browser so you can certify tomograms and test microstructures before scaling to <code>1024³+</code> volumes in Python <code>openimpala</code>.</p>
+    <p class="scale-note" style="font-size:12px;">The Hub runs converged 3D finite-volume Laplace diffusion (<code>SGS-PCG</code>) and staggered-MAC linear elasticity (<code>SMS</code>) directly in your browser so you can certify tomograms and test microstructures before scaling to <code>1024³+</code> volumes in Python <code>openimpala</code>.</p>
     <div class="steps-list">
       <div class="step-item">
         <strong>1. Certify 3D X-ray CT threshold sensitivity &amp; τ_Z(T)</strong>
-        Open the <strong>3D</strong> tab to sweep thresholds interactively on 3D synchrotron scans alongside the intensity histogram, peel outer capillary walls (`r/R` rim cutoff), and run a 1-click <strong>Sweep τ(T) band</strong> certification curve.
+        Open the <strong>3D</strong> tab to sweep thresholds interactively on 3D synchrotron scans alongside the intensity histogram, peel outer capillary walls (<code>r/R</code> rim cutoff), toggle <strong>Surface</strong> vs <strong>Full volume</strong>, and run a 1-click <strong>Sweep τ(T) band</strong> certification curve.
       </div>
       <div class="step-item">
-        <strong>2. Explore 2D flux bottlenecks, 3D streamlines &amp; pore clusters</strong>
-        Inspect converged `-D∇φ` 3D streamlines, 3-category pore connectivity (`Through-connected`, `Boundary-truncated`, and `Enclosed internal voids`), and `SMS` von Mises stress maps across `45–451 kPa` carbon felt (`1.30 µm/px`) and `NMC` cathodes.
+        <strong>2. Explore 2D flux bottlenecks, 3D flux fields &amp; pore clusters</strong>
+        Inspect continuous 3D <code>|J / J₀|</code> flux clouds and converged <code>−D∇φ</code> streamlines, 3-category pore connectivity (<code>Through-connected</code>, <code>Boundary-truncated</code>, and <code>Enclosed internal voids</code>), and <code>SMS</code> von Mises stress maps across <code>45–451 kPa</code> carbon felt (<code>1.30 µm/px</code>) and <code>NMC</code> cathodes.
       </div>
       <div class="step-item">
         <strong>3. Export verified Python code, binary .STL meshes, or upload .npy</strong>
@@ -921,12 +925,14 @@
     </div>
     <div class="step-item" style="margin-bottom:10px;font-size:11.5px;line-height:1.45;">
       <strong>Authors &amp; Research Lineage (BASE Laboratory, University of Greenwich)</strong>
-      <strong>Dr. James Le Houx</strong> (PI — <code>OpenImpala</code>, <code>basecoat</code>, <code>SMS</code> multiphysics solvers &amp; tomogram certification);
-      <strong>Ali Humza Butt</strong> (MSc Dissertation <em>The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data</em>, COMP1252, 2026 — Marching Cubes 3D threshold/histogram workflow, cylindrical <code>r/R</code> rim masking, dual-ended 3-axis clip box &amp; spatial defect clustering);
+      <strong>Dr. James Le Houx</strong> (PI — <code>OpenImpala</code>, <code>basecoat</code>, <code>SMS</code> multiphysics solvers &amp; tomogram certification).
+      <strong>Peter Soar</strong> (<code>SMS</code> 3D staggered-MAC voxel finite-volume linear elasticity, homogenised effective stiffness &amp; von Mises stress fields; <code>basecoat</code>).
+      <strong>Ali Humza Butt</strong> (MSc Dissertation <em>The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data</em>, COMP1252, 2026 — Marching Cubes 3D threshold/histogram workflow, cylindrical <code>r/R</code> rim masking, dual-ended 3-axis clip box &amp; spatial defect clustering).
       <strong>Asif Ali</strong> (<em>PorousDiff</em> — 3D load-conditioned diffusion synthesis &amp; DLS I12 carbon-felt compression dataset).
+      <strong>Calum Green</strong> (<code>basecoat</code>, <code>X-FUSE</code>, <code>OpenLSR-X</code> &amp; DLS <code>I13-2</code> Zeolite 13X benchmark dataset).
     </div>
     <p class="scale-note">If you use OpenImpala or the Hub in published research, please cite:</p>
-    <textarea id="cite-bibtex-box" readonly style="height:225px;">@article{LeHoux2021OpenImpala,
+    <textarea id="cite-bibtex-box" readonly style="height:245px;">@article{LeHoux2021OpenImpala,
   title   = {{OpenImpala}: {OPEN} source {IMage} based {PArallisable} {Linear} {Algebra} solver},
   author  = {Le Houx, James and Kramer, Denis},
   year    = {2021},
@@ -946,6 +952,13 @@
   doi     = {10.1007/s11242-023-01993-7}
 }
 
+@software{Soar2026SMS,
+  title   = {{SMS}: 3{D} Voxel Finite-Volume Structural Mechanics Solver},
+  author  = {Soar, Peter and Le Houx, James},
+  year    = {2026},
+  url     = {https://github.com/BASE-Laboratory/structural_mechanics_solver}
+}
+
 @mastersthesis{Butt2026BatteryExplorer,
   title   = {The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data},
   author  = {Butt, Ali Humza},
@@ -959,6 +972,6 @@
   </div>
 </div>
 
-<script type="module" src="./js/app.js?v=0.7.1"></script>
+<script type="module" src="./js/app.js?v=0.7.2"></script>
 </body>
 </html>

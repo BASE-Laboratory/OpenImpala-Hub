@@ -836,7 +836,7 @@ export function traceFluxStreamlines3D(phase, phi, nz, ny, nx, {
 /**
  * Serialize `(positions, indices)` (in physical `µm`) to a binary IEEE-754 little-endian `.STL` `Uint8Array`.
  */
-export function encodeBinaryStl(positions, indices, headerLabel = "OpenImpala-Hub v0.7.0 3D Mesh (units: um)") {
+export function encodeBinaryStl(positions, indices, headerLabel = "OpenImpala-Hub v0.7.2 3D Mesh (units: um)") {
   const nTris = (indices.length / 3) | 0;
   const buf = new ArrayBuffer(84 + nTris * 50);
   const u8 = new Uint8Array(buf);

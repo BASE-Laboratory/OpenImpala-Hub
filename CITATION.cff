@@ -2,8 +2,8 @@ cff-version: 1.2.0
 title: "The OpenImpala Hub: Interactive Microstructure Synthesis, Tomogram Certification, Transport Simulation, and Autonomous Experiment Steering"
 message: "If you use OpenImpala-Hub in your research or teaching, please cite this software alongside OpenImpala and the foundational research below."
 type: software
-version: 0.7.0
-date-released: "2026-12-03"
+version: 0.7.2
+date-released: "2026-12-09"
 license: BSD-3-Clause
 repository-code: "https://github.com/BASE-Laboratory/OpenImpala-Hub"
 url: "https://base-laboratory.github.io/OpenImpala-Hub/"
@@ -13,12 +13,19 @@ authors:
     email: j.lehoux@greenwich.ac.uk
     affiliation: "University of Greenwich; ISIS Neutron and Muon Source, STFC; The Faraday Institution"
     orcid: "https://orcid.org/0000-0002-1576-0673"
+  - given-names: Peter
+    family-names: Soar
+    email: p.soar@gre.ac.uk
+    affiliation: "BASE Laboratory, School of Engineering, University of Greenwich, United Kingdom"
   - given-names: Ali Humza
     family-names: Butt
     affiliation: "University of Greenwich"
   - given-names: Asif
     family-names: Ali
     affiliation: "University of Greenwich"
+  - given-names: Calum
+    family-names: Green
+    affiliation: "Imperial College London; Diamond Light Source"
 keywords:
   - porous-media
   - battery-modelling
@@ -53,6 +60,15 @@ references:
     pages: "71-88"
     year: 2023
     doi: "10.1007/s11242-023-01993-7"
+  - type: software
+    title: "SMS: 3D Voxel Finite-Volume Structural Mechanics Solver"
+    authors:
+      - given-names: Peter
+        family-names: Soar
+      - given-names: James
+        family-names: Le Houx
+    repository-code: "https://github.com/BASE-Laboratory/structural_mechanics_solver"
+    year: 2026
   - type: thesis
     title: "The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data"
     authors:

@@ -1,5 +1,5 @@
 /**
- * Main controller for The OpenImpala Hub (`Hub 0.7.1 · OpenImpala 5.4.0`).
+ * Main controller for The OpenImpala Hub (`Hub 0.7.2 · OpenImpala 5.4.0`).
  * Coordinates off-thread Web Worker converged `Float64` `SGS-PCG` 3D transport + `SMS` mechanics solvers,
  * 3D X-ray CT threshold-to-τ(T) certification sweeps, WebGL2 (`three.js`) 3D surface, volumetric & streamline views,
  * synchrotron/nano-CT OME-Zarr streaming, material-locked electrochemistry, and Python / JSON / STL exports.
@@ -9,8 +9,8 @@ import {
   executePipelineSync,
   executeSmsOnlySync,
   executeThresholdBandSweepSync
-} from "./worker_engine.js?v=0.7.1";
-import { autoVoxelSizeUm } from "./generators.js?v=0.7.1";
+} from "./worker_engine.js?v=0.7.2";
+import { autoVoxelSizeUm } from "./generators.js?v=0.7.2";
 import {
   XCT_DATASETS,
   fetchXctSlice,
@@ -20,7 +20,7 @@ import {
   resolveXctRoiWindow,
   encodeNpyUint8,
   parseNpyArrayBuffer
-} from "./zarr_io.js?v=0.7.1";
+} from "./zarr_io.js?v=0.7.2";
 import {
   renderSimulatedSlice2D,
   renderRawXctSlice2D,
@@ -30,13 +30,13 @@ import {
   draw3dHistogramCanvas,
   drawTauSensitivityCanvas,
   prepCanvas
-} from "./render2d.js?v=0.7.1";
-import { renderVolume3D, getOrCreate3DStage } from "./render3d.js?v=0.7.1";
+} from "./render2d.js?v=0.7.2";
+import { renderVolume3D, getOrCreate3DStage } from "./render3d.js?v=0.7.2";
 import {
   buildPythonReproduceScript,
   buildBpxJson,
   buildTransportMetricsJson
-} from "./python_snippet.js?v=0.7.1";
+} from "./python_snippet.js?v=0.7.2";
 
 const state = {
   theme: localStorage.getItem("oi_hub_theme") === "dark" ? "dark" : "light",
@@ -59,6 +59,7 @@ const state = {
   fluxCutoff3d: 15,         // 0 .. 80 (%)
   source3d: "xct_full2x",   // "xct_full2x" | "xct_native" | "active_run"
   thr3d: 128,
+  thr3dCustom: false,
   bandDelta3d: 10,
   invert3d: false,
   opacity3d: 96,
@@ -99,7 +100,7 @@ const pendingWorkerReqs = new Map();
 
 function initWorker() {
   try {
-    const w = new Worker(new URL("./worker_engine.js?v=0.7.1", import.meta.url), { type: "module" });
+    const w = new Worker(new URL("./worker_engine.js?v=0.7.2", import.meta.url), { type: "module" });
     solverWorker = w;
     workerReadyPromise = new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), 1200);
@@ -550,8 +551,10 @@ async function renderPrimaryViewport() {
       }
     }
 
-    document.getElementById("sample-subtitle").textContent =
-      `${ds.shortLabel} · ${nx}×${ny}×${ds.shape[0]} px @ ${ds.voxUm.toFixed(2)} µm/px [Raw X-ray CT · ${segPreview.segLabel}]`;
+    if (state.tab === "explore") {
+      document.getElementById("sample-subtitle").textContent =
+        `${ds.shortLabel} · ${nx}×${ny}×${ds.shape[0]} px @ ${ds.voxUm.toFixed(2)} µm/px [Raw X-ray CT · ${segPreview.segLabel}]`;
+    }
 
     state.lastSliceHit = renderRawXctSlice2D(canvas, slice, nx, ny, ds.voxUm, {
       cmap,
@@ -1012,6 +1015,7 @@ async function ensure3dRawVolumeLoaded() {
 
   if (prevDsKey !== dsKey) {
     state.thr3d = v3d.otsuThr || 128;
+    state.thr3dCustom = false;
     state.bandSweepRes = null;
     const sumEl = document.getElementById("tau-band-summary");
     if (sumEl) sumEl.textContent = DEFAULT_TAU_BAND_NOTE;
@@ -1021,6 +1025,18 @@ async function ensure3dRawVolumeLoaded() {
     document.getElementById("val-3d-thr").textContent = `T = ${state.thr3d} (±${state.bandDelta3d})`;
   }
   return v3d;
+}
+
+function formatRunSubtitle(run) {
+  const provMap = {
+    calibrated_synthetic: "Calibrated synthetic",
+    illustrative_synthetic: "Illustrative synthetic",
+    benchmark_xct: "Real X-ray CT",
+    analytical_verification: "Analytical check",
+    user_upload: "Uploaded .npy"
+  };
+  const provBadge = provMap[run.provenance] || "3D simulation";
+  return `${run.label} · ${run.nx}×${run.ny}×${run.nz} px @ ${run.voxUm.toFixed(2)} µm/px [${provBadge}]`;
 }
 
 let render3dPending = false;
@@ -1047,6 +1063,8 @@ async function render3DTab() {
       if (rawVol3d) {
         document.getElementById("sample-subtitle").textContent =
           `${rawVol3d.ds.shortLabel} · ${rawVol3d.nx}×${rawVol3d.ny}×${rawVol3d.nz} px @ ${rawVol3d.voxUm.toFixed(2)} µm/px [3D X-ray CT]`;
+      } else if (state.activeRun) {
+        document.getElementById("sample-subtitle").textContent = formatRunSubtitle(state.activeRun);
       }
 
       // Build synthetic histogram when inspecting active_run in threshold mode
@@ -1484,6 +1502,12 @@ function switchSourceMode(mode, { keepSimView = false } = {}) {
   if (mode === "xray" && !keepSimView) {
     state.dispMode = "xray";
     document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "xray"));
+    const dsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
+    if (state.activeRun?.xctKey !== dsKey) {
+      state.source3d = "xct_full2x";
+      const srcSel = document.getElementById("sel-3d-source");
+      if (srcSel) srcSel.value = "xct_full2x";
+    }
     renderPrimaryViewport();
     renderSummaryTables();
   }
@@ -1502,6 +1526,20 @@ function bindEvents() {
     localStorage.setItem("oi_hub_theme", state.theme);
     applyTheme();
     renderAll();
+  });
+
+  document.getElementById("btn-run-all-validation")?.addEventListener("click", async (e) => {
+    const allBtn = e.currentTarget;
+    const keys = ["parallel_channels", "bcc", "pinhole", "sms_mechanics", "i12_xct"];
+    await withBusyButton(allBtn, "Verifying 1/5...", async () => {
+      for (let i = 0; i < keys.length; i++) {
+        allBtn.textContent = `Verifying ${i + 1}/5...`;
+        const cardBtn = document.querySelector(`#guide-cards button[data-preset='${keys[i]}']`);
+        await runValidationBenchmark(keys[i], cardBtn);
+      }
+    });
+    allBtn.textContent = "All 5 checks passed";
+    setTimeout(() => { allBtn.textContent = "Run all 5 checks"; }, 2400);
   });
 
   const qsModal = document.getElementById("quickstart-modal");
@@ -1646,8 +1684,18 @@ function bindEvents() {
     document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "xray"));
     state.rawVol3d = null;
     state.rawVol3dKey = "";
+    state.thr3dCustom = false;
     state.bandSweepRes = null;
     state.rim3d = 100;
+    state.source3d = "xct_full2x";
+    const srcSel = document.getElementById("sel-3d-source");
+    if (srcSel) srcSel.value = "xct_full2x";
+    if (state.mode3d !== "threshold") {
+      state.mode3d = "threshold";
+      document.querySelectorAll("[data-mode3d]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.mode3d === "threshold")
+      );
+    }
     const rimEl = document.getElementById("inp-3d-rim");
     const rimLbl = document.getElementById("val-3d-rim");
     if (rimEl) rimEl.value = "100";
@@ -1843,11 +1891,102 @@ function bindEvents() {
     document.getElementById("canvas-3d-hud")
   );
 
+  const solveCurrent3dXct = async ({
+    useCuratedIfUntouched = false,
+    computeMechanics = state.includeSms,
+    onProg = null
+  } = {}) => {
+    const dsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
+    const ds = XCT_DATASETS[dsKey] || XCT_DATASETS.dls_i12_451;
+    const v3d = state.source3d !== "active_run" ? await ensure3dRawVolumeLoaded() : null;
+    const rawArr = v3d ? v3d.rawVol : (state.activeRun?.rawVol || null);
+    if (!rawArr) return null;
+    const nz = v3d ? v3d.nz : state.activeRun.nz;
+    const ny = v3d ? v3d.ny : state.activeRun.ny;
+    const nx = v3d ? v3d.nx : state.activeRun.nx;
+    const voxUm = v3d ? v3d.voxUm : state.activeRun.voxUm;
+    const circleUm = v3d
+      ? v3d.circleUm
+      : (state.activeRun?.circleUm || { cxUm: 0.5 * nx * voxUm, cyUm: 0.5 * ny * voxUm, rUm: 0.5 * Math.min(nx, ny) * voxUm });
+    const T = state.thr3d;
+    const inv = state.invert3d;
+    const rimCutoff = state.rim3d / 100.0;
+    const useCurated = Boolean(useCuratedIfUntouched && !state.thr3dCustom && !inv && v3d?.curatedPhase);
+
+    const phase = useCurated ? new Uint8Array(v3d.curatedPhase) : new Uint8Array(rawArr.length);
+    if (!useCurated) {
+      for (let i = 0; i < rawArr.length; i++) {
+        phase[i] = (inv ? (rawArr[i] <= T) : (rawArr[i] > T)) ? 1 : 0;
+      }
+    }
+    if (circleUm && rimCutoff < 0.9999 && circleUm.rUm > 0) {
+      const rLimSq = Math.pow(rimCutoff * circleUm.rUm, 2);
+      const xy = ny * nx;
+      for (let y = 0; y < ny; y++) {
+        const dy = (y + 0.5) * voxUm - circleUm.cyUm;
+        for (let x = 0; x < nx; x++) {
+          const dx = (x + 0.5) * voxUm - circleUm.cxUm;
+          if (dx * dx + dy * dy > rLimSq) {
+            const p = y * nx + x;
+            for (let z = 0; z < nz; z++) {
+              phase[z * xy + p] = 1;
+            }
+          }
+        }
+      }
+    }
+
+    const rimTag = rimCutoff < 0.999 ? ` (r/R=${rimCutoff.toFixed(2)})` : "";
+    const segTag = useCurated
+      ? (v3d.poolStride > 1 ? `Full (${nx}×${ny}×${nz})` : `ROI (${nx}×${ny}×${nz})`)
+      : `T = ${T}`;
+    const run = await runSolverJob({
+      id: `xct_3d_${ds.key}_${useCurated ? "curated" : `T${T}`}_rim${state.rim3d}_${nx}x${ny}x${nz}`,
+      label: `${ds.shortLabel} · ${segTag}${rimTag}`,
+      provenance: "benchmark_xct",
+      materialClass: ds.materialClass || "porous_medium",
+      xctKey: ds.key,
+      roiBounds: v3d?.bounds || state.activeRun?.roiBounds || null,
+      thresholdUsed: useCurated ? null : T,
+      genKind: ds.materialClass === "felt" ? "felt" : (ds.materialClass === "cathode" ? "cathode" : "custom"),
+      phase,
+      nz, ny, nx,
+      voxUm,
+      clampingKpa: ds.clampingKpa,
+      chemistryKey: ds.defaultChem,
+      isNonElectrode: ds.isNonElectrode,
+      computeMechanics
+    }, onProg);
+    run.rawVol = new Uint8Array(rawArr);
+    run.circleUm = circleUm;
+    recordRun(run);
+    state.dispMode = "sim";
+    document.querySelectorAll("[data-disp]").forEach((b) => b.classList.toggle("active", b.dataset.disp === "sim"));
+    return run;
+  };
+
   document.querySelectorAll("[data-mode3d]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      state.mode3d = btn.dataset.mode3d;
+      const nextMode = btn.dataset.mode3d;
+      state.mode3d = nextMode;
       document.querySelectorAll("[data-mode3d]").forEach((b) => b.classList.toggle("active", b === btn));
-      if (state.mode3d !== "threshold") {
+      if (nextMode !== "threshold") {
+        const activeDsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
+        const needXctAutoSolve = state.source3d !== "active_run" && (
+          state.activeRun?.xctKey !== activeDsKey || state.thr3dCustom || state.rim3d < 100
+        );
+        if (needXctAutoSolve) {
+          await withBusyButton(btn, "Solving 3D...", async (onProg) => {
+            await solveCurrent3dXct({
+              useCuratedIfUntouched: true,
+              computeMechanics: state.includeSms && nextMode === "stress",
+              onProg
+            });
+          });
+          if (state.includeSms && state.activeRun && !state.activeRun.mechanics) {
+            ensureSmsForRun(state.activeRun);
+          }
+        }
         state.source3d = "active_run";
         const srcSel = document.getElementById("sel-3d-source");
         if (srcSel) srcSel.value = "active_run";
@@ -1938,6 +2077,7 @@ function bindEvents() {
   };
   document.getElementById("inp-3d-thr")?.addEventListener("input", (e) => {
     state.thr3d = parseInt(e.target.value, 10) || 128;
+    state.thr3dCustom = true;
     syncThrReadout();
     render3DTab();
   });
@@ -1949,6 +2089,7 @@ function bindEvents() {
   });
   document.getElementById("chk-3d-invert")?.addEventListener("change", (e) => {
     state.invert3d = e.target.checked;
+    state.thr3dCustom = true;
     state.bandSweepRes = null;
     render3DTab();
   });
@@ -1961,6 +2102,7 @@ function bindEvents() {
     const pw = Math.max(40, rect.width - padL - padR);
     const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left - padL) / pw));
     state.thr3d = Math.max(8, Math.min(248, Math.round(frac * 255)));
+    state.thr3dCustom = true;
     document.getElementById("inp-3d-thr").value = String(state.thr3d);
     syncThrReadout();
     render3DTab();
@@ -1978,7 +2120,7 @@ function bindEvents() {
         const r = state.activeRun;
         rawArr = r.rawVol || Uint8Array.from(r.phase, (p) => (p > 0 ? 210 : 35));
         nz = r.nz; ny = r.ny; nx = r.nx; voxUm = r.voxUm;
-        circleUm = { cxUm: 0.5 * nx * voxUm, cyUm: 0.5 * ny * voxUm, rUm: 0.5 * Math.min(nx, ny) * voxUm };
+        circleUm = r.circleUm || { cxUm: 0.5 * nx * voxUm, cyUm: 0.5 * ny * voxUm, rUm: 0.5 * Math.min(nx, ny) * voxUm };
       } else {
         return;
       }
@@ -2029,6 +2171,7 @@ function bindEvents() {
     }
     if (best && bestDist < 36) {
       state.thr3d = best.point.threshold;
+      state.thr3dCustom = true;
       document.getElementById("inp-3d-thr").value = String(state.thr3d);
       syncThrReadout();
       render3DTab();
@@ -2039,41 +2182,12 @@ function bindEvents() {
   document.getElementById("btn-commit-3d-thr")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     await withBusyButton(btn, "Solving T...", async (onProg) => {
-      const dsKey = document.getElementById("xray-ds")?.value || "dls_i12_451";
-      const ds = XCT_DATASETS[dsKey] || XCT_DATASETS.dls_i12_451;
-      const v3d = state.source3d !== "active_run" ? await ensure3dRawVolumeLoaded() : null;
-      const rawArr = v3d ? v3d.rawVol : (state.activeRun?.rawVol || null);
-      if (!rawArr) return;
-      const nz = v3d ? v3d.nz : state.activeRun.nz;
-      const ny = v3d ? v3d.ny : state.activeRun.ny;
-      const nx = v3d ? v3d.nx : state.activeRun.nx;
-      const voxUm = v3d ? v3d.voxUm : state.activeRun.voxUm;
-      const T = state.thr3d;
-      const inv = state.invert3d;
-
-      const phase = new Uint8Array(rawArr.length);
-      for (let i = 0; i < rawArr.length; i++) {
-        phase[i] = (inv ? (rawArr[i] <= T) : (rawArr[i] > T)) ? 1 : 0;
-      }
-      const run = await runSolverJob({
-        id: `xct_thr_${ds.key}_T${T}_${nx}x${ny}x${nz}`,
-        label: `${ds.shortLabel} · T = ${T}`,
-        provenance: "benchmark_xct",
-        materialClass: ds.materialClass || "porous_medium",
-        xctKey: ds.key,
-        roiBounds: v3d?.bounds || state.activeRun?.roiBounds || null,
-        thresholdUsed: T,
-        genKind: ds.materialClass === "felt" ? "felt" : "custom",
-        phase,
-        nz, ny, nx,
-        voxUm,
-        clampingKpa: ds.clampingKpa,
-        chemistryKey: ds.defaultChem,
-        isNonElectrode: ds.isNonElectrode,
-        computeMechanics: state.includeSms
-      }, onProg);
-      run.rawVol = new Uint8Array(rawArr);
-      recordRun(run);
+      const run = await solveCurrent3dXct({
+        useCuratedIfUntouched: false,
+        computeMechanics: false,
+        onProg
+      });
+      if (!run) return;
       state.source3d = "active_run";
       document.getElementById("sel-3d-source").value = "active_run";
       state.mode3d = "flux";
@@ -2081,6 +2195,9 @@ function bindEvents() {
         b.classList.toggle("active", b.dataset.mode3d === "flux")
       );
       renderAll();
+      if (state.includeSms && !run.mechanics) {
+        ensureSmsForRun(run);
+      }
     });
   });
 

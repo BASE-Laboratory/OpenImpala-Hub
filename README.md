@@ -8,7 +8,7 @@ app_port: 7860
 license: bsd-3-clause
 ---
 
-# The OpenImpala Hub (`v0.7.0`)
+# The OpenImpala Hub (`v0.7.2`)
 
 [![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
 [![Layer 4: Service](https://img.shields.io/badge/BASE_Lab-Layer_4_Service-0d9488)](AGENTS.md)
@@ -16,7 +16,7 @@ license: bsd-3-clause
 [![SMS Mechanics](https://img.shields.io/badge/Mechanics-SMS_Fortran_3D-7c3aed)](https://github.com/BASE-Laboratory/structural_mechanics_solver)
 [![Live Browser App](https://img.shields.io/badge/Live_Demo-GitHub_Pages-0035F5)](https://base-laboratory.github.io/OpenImpala-Hub/)
 
-**The OpenImpala Hub** is an interactive research workbench for **3D X-ray tomogram threshold-to-$\tau$ sensitivity certification**, **hardware-accelerated WebGL 3D microstructure & streamline inspection**, **ring-artefact screened 3D/4D synchrotron tomography streaming (`basecoat` + `BatteryExplorer`)**, **converged 3-axis steady-state transport simulation (`OpenImpala`)**, **3D finite-volume linear elasticity (`SMS`)**, and **Bayesian Matérn-5/2 compression experiment planning**.
+**The OpenImpala Hub** is an interactive research workbench for **3D X-ray tomogram threshold-to-$\tau$ sensitivity certification**, **hardware-accelerated WebGL2 3D surface, volumetric & streamline inspection**, **ring-artefact screened 3D/4D synchrotron tomography streaming (`basecoat` + `BatteryExplorer`)**, **converged 3-axis steady-state transport simulation (`OpenImpala`)**, **3D finite-volume linear elasticity (`SMS`)**, and **Bayesian Matérn-5/2 compression experiment planning**.
 
 - **Always-On Browser Workbench (£0/mo GitHub Pages + Web Worker `MG-PCG` 3D Solver + OME-Zarr Streaming):** [https://base-laboratory.github.io/OpenImpala-Hub/](https://base-laboratory.github.io/OpenImpala-Hub/)
 
@@ -24,17 +24,19 @@ Developed by the **[BASE Laboratory](https://beamline.science/)** at the Univers
 
 - **Maintainer:** Dr. James Le Houx (`j.lehoux@greenwich.ac.uk`)
 - **Contributors & Research Lineage:**
-  - **James Le Houx** (PI, `OpenImpala` / `basecoat` / `SMS` multiphysics engine, tomogram certification & workbench architecture)
+  - **James Le Houx** (PI — [`OpenImpala`](https://github.com/BASE-Laboratory/OpenImpala), [`basecoat`](https://github.com/BASE-Laboratory/basecoat), [`SMS`](https://github.com/BASE-Laboratory/structural_mechanics_solver) multiphysics architecture, tomogram certification & workbench design)
+  - **Peter Soar** ([`structural_mechanics_solver` (`SMS`)](https://github.com/BASE-Laboratory/structural_mechanics_solver) & [`basecoat`](https://github.com/BASE-Laboratory/basecoat) — 3D staggered-MAC voxel finite-volume linear elasticity, homogenised effective stiffness, and von Mises stress fields)
   - **Ali Humza Butt** ([`BatteryExplorer`](https://github.com/BASE-Laboratory/BatteryExplorer) & MSc dissertation *The Battery Explorer: Interactive Visualisation of 4D Battery Imaging Data*, University of Greenwich, 2026 — Marching Cubes 3D threshold/histogram workflow, cylindrical `r/R` rim masking, dual-ended 3-axis clip box, spatial defect clustering, and lazy chunked TIFF/Zarr streaming)
   - **Asif Ali** ([`PorousDiff`](https://github.com/BASE-Laboratory/PorousDiff) — 3D load-conditioned diffusion synthesis & Diamond `I12` carbon-felt compression dataset curation)
+  - **Calum Green** ([`basecoat`](https://github.com/BASE-Laboratory/basecoat), [`X-FUSE`](https://github.com/BASE-Laboratory/X-FUSE), [`OpenLSR-X`](https://github.com/BASE-Laboratory/OpenLSR-X) & Diamond `I13-2` Zeolite 13X benchmark dataset)
 
 ---
 
-## Key Capabilities (`v0.7.0`)
+## Key Capabilities (`v0.7.2`)
 
 1. **Headline 3D Threshold $\rightarrow \tau(T)$ Sensitivity & Tomogram Certification Workbench**
    - Sweep segmentation thresholds interactively on raw 3D X-ray CT scans (`Full scan 2×` or `Native 1×`) alongside the 3D intensity histogram, cylindrical `r/R` rim cutoff, and dual-ended `X/Y/Z` clip planes, then evaluate a converged `MG-PCG` $\tau_Z(T)$ sensitivity curve across a plausible threshold band `[T - ΔT .. T + ΔT]` to see how segmentation uncertainty propagates into tortuosity factor and pinching throats.
-   - Hardware-accelerated WebGL (`three.js` + `OrbitControls`, with automatic software fallback) supporting 60 fps orbit, pan, zoom, 3-category 6-connected pore/void cluster analysis (`Through-connected`, `Boundary-truncated`, and `Enclosed internal voids` in `µm³`), converged `-D∇φ` 3D flux streamlines, Marching Cubes `SSA_mesh` consistency, `SMS` von Mises stress maps, and binary `.STL` (`µm`) export.
+   - Hardware-accelerated WebGL2 (`three.js` + `OrbitControls` + `THREE.Data3DTexture` `GLSL3` volumetric ray-marching, with automatic software fallback) supporting 60 fps orbit, pan, zoom, `Surface` vs `Full volume` (`Thresholded`, `Full X-ray`, `MIP`), 3-category 6-connected pore/void cluster analysis (`Through-connected`, `Boundary-truncated`, and `Enclosed internal voids` in `µm³`), continuous 3D `|J / J₀|` flux fields & converged `-D∇φ` 3D streamlines, Marching Cubes `SSA_mesh` consistency, `SMS` von Mises stress maps, and binary `.STL` (`µm`) export.
 2. **Three Calibrated Sample Sources (`Generate 3D` · `Real XCT` · `Upload`)**
    - **`Generate 3D`:** Calibrated compressed PAN carbon felt (`45–451 kPa` at `1.30 µm/px`) and 3-phase Li-ion cathodes (`NMC811 / LFP`).
    - **`Real XCT` (Curated OME-Zarr v0.4 Library, `radial_ring_r2 < 0.08`):**
@@ -94,7 +96,7 @@ openimpala-hub run --preset composite_cathode_3phase --electrode-role positive -
 
 ### HTTP JSON Endpoints
 
-- `GET /healthz` — Container health, `hub_version` (`0.7.0`), `openimpala` / `basecoat` versions, and active solver backend.
+- `GET /healthz` — Container health, `hub_version` (`0.7.2`), `openimpala` / `basecoat` versions, and active solver backend.
 - `GET /api/v1/presets` — Machine-readable preset catalogue.
 - `POST /api/v1/upload` — Stage `.tif`, `.npy`, `.h5`, or `.ome.zarr.zip` into UUID-isolated storage with zip-slip validation and return pre-solve histogram & calibration metadata.
 - `POST /api/v1/solve` — Execute a preset or custom `{"microstructure": {...}, "solve": {...}}` payload and return `SolveRunSummary` JSON.
