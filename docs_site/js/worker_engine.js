@@ -8,26 +8,27 @@
 import {
   generateCarbonFelt3D,
   generateCalenderedCathode3D,
+  generateFlakeGraphiteAnode3D,
   generateBicontinuousSpinodal3D,
   generateValidationPhantom3D,
   buildSmoothSdfFromPhase
-} from "./generators.js?v=0.7.2";
+} from "./generators.js?v=0.8.0";
 import {
   poolPhase2x,
   solveAxisLaplacePCG,
   solveSolidBackbonePCG,
   computeSpecificSurfaceAreaAndBottleneck
-} from "./pcg_solver.js?v=0.7.2";
+} from "./pcg_solver.js?v=0.8.0";
 import {
   computeMarchingCubesSsa,
   labelPoreClusters3D
-} from "./marching_cubes.js?v=0.7.2";
+} from "./marching_cubes.js?v=0.8.0";
 import {
   evaluateVrfbFlowElectrode,
   evaluateElectrochemistry,
   computePorousBedEstimates
-} from "./electrochem.js?v=0.7.2";
-import { evaluateSmsMechanics3D } from "./sms_solver.js?v=0.7.2";
+} from "./electrochem.js?v=0.8.0";
+import { evaluateSmsMechanics3D } from "./sms_solver.js?v=0.8.0";
 
 export function executeSmsOnlySync(job, onProgress = null) {
   if (onProgress) onProgress("Solving 3D SMS staggered MAC elasticity...");
@@ -157,12 +158,27 @@ export function executePipelineSync(job, onProgress = null) {
     } else if (gen === "cathode") {
       phase = generateCalenderedCathode3D({
         nz, ny, nx,
-        porosity: job.porosity ?? 0.35,
-        binderFrac: job.binderFrac ?? 0.12,
+        porosity: job.porosity ?? null,
+        uncalenderedPorosity: job.uncalenderedPorosity ?? null,
+        binderFrac: job.binderFrac ?? null,
+        binderSolidShare: job.binderSolidShare ?? null,
         d50Um: job.featureUm ?? 10.0,
         voxUm,
-        calenderStrain: job.calenderStrain ?? 0.12,
+        calenderStrain: job.calenderStrain ?? 0.18,
         seed: job.seed ?? 108
+      });
+    } else if (gen === "anode") {
+      phase = generateFlakeGraphiteAnode3D({
+        nz, ny, nx,
+        porosity: job.porosity ?? null,
+        uncalenderedPorosity: job.uncalenderedPorosity ?? 0.50,
+        binderFrac: job.binderFrac ?? null,
+        binderSolidShare: job.binderSolidShare ?? 0.08,
+        d50Um: job.featureUm ?? 12.5,
+        voxUm,
+        calenderStrain: job.calenderStrain ?? 0.22,
+        aspectRatio: job.aspectRatio ?? 2.8,
+        seed: job.seed ?? 208
       });
     } else if (gen === "spinodal") {
       phase = generateBicontinuousSpinodal3D({
@@ -190,8 +206,11 @@ export function executePipelineSync(job, onProgress = null) {
   );
   const sdf = phase.sdf || (!isRectilinearPhantom ? buildSmoothSdfFromPhase(phase, nz, ny, nx) : null);
   const sdfActive = phase.sdfActive || null;
-  if (phase.sdf) delete phase.sdf;
-  if (phase.sdfActive) delete phase.sdfActive;
+  const rawVol = phase.rawVol || job.rawVol || null;
+  const genMs = phase.genMs ?? null;
+  // Never call `delete` on a TypedArray in V8 (forces dictionary-mode slow indexed access);
+  // wrap the underlying ArrayBuffer in a clean monomorphic Uint8Array view instead.
+  phase = new Uint8Array(phase.buffer, phase.byteOffset, phase.byteLength);
 
   if (onProgress) onProgress("Solving 3D Z-axis transport & flux field (SGS-PCG)...");
   const resZ = solveAxisLaplacePCG(phase, nz, ny, nx, "z", {
@@ -285,6 +304,8 @@ export function executePipelineSync(job, onProgress = null) {
     seed: job.seed ?? 42,
     nz, ny, nx, voxUm,
     clampingKpa: job.clampingKpa ?? null,
+    calenderStrain: job.calenderStrain ?? null,
+    uncalenderedPorosity: job.uncalenderedPorosity ?? null,
     chemistryKey: job.chemistryKey || "nmc811_li_ion",
     cbdDiffusivity,
     isNonElectrode,
@@ -320,8 +341,10 @@ export function executePipelineSync(job, onProgress = null) {
     mechanics,
     cLim: echem ? echem.limitingCRate : null,
     rCell,
+    genMs,
     solveMs,
     phase,
+    rawVol,
     sdf,
     sdfActive,
     phi: resZ.phi,
@@ -360,6 +383,7 @@ if (typeof self !== "undefined" && typeof WorkerGlobalScope !== "undefined" && s
         result.zPorosity.buffer,
         result.zFlux.buffer
       ];
+      if (result.rawVol?.buffer) transfer.push(result.rawVol.buffer);
       if (result.sdf?.buffer) transfer.push(result.sdf.buffer);
       if (result.sdfActive?.buffer && result.sdfActive.buffer !== result.sdf?.buffer) transfer.push(result.sdfActive.buffer);
       if (result.mechanics?.vmMpa?.buffer) transfer.push(result.mechanics.vmMpa.buffer);

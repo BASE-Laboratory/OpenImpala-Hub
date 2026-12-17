@@ -58,13 +58,15 @@ export function buildPythonReproduceScript(run) {
         `vol = bc.Volume.from_array(phase_arr, voxel_size_um=${voxUm}, label_names=${labelDict})`
       ].join("\n");
     }
-  } else if (run.genKind === "cathode") {
+  } else if (run.genKind === "cathode" || run.genKind === "anode") {
     const eps = Number((run.porosity || 0.35).toFixed(3));
-    const bnd = Number((run.cbdFrac || 0.12).toFixed(3));
+    const bnd = Number((run.cbdFrac || (run.genKind === "anode" ? 0.05 : 0.12)).toFixed(3));
     const act = Number(Math.max(0.10, 1.0 - eps - bnd).toFixed(3));
+    const activeName = run.genKind === "anode" ? "graphite_active" : "active";
+    const roleDesc = run.genKind === "anode" ? "negative-electrode flake graphite anode" : "composite battery cathode";
     loadBlock = [
-      `# 1. Generate 3-phase composite battery cathode (0 = pore, 1 = active material, 2 = binder)`,
-      `#    Or load a real segmented stack: _, vol = oi.read_image("cathode.tif", voxel_size=${voxM})`,
+      `# 1. Load downloaded 3-phase ${roleDesc} (.npy) or generate synthetic 3-phase reference`,
+      `#    (0 = pore, 1 = ${activeName}, 2 = binder)`,
       `npy_path = Path("openimpala_subvolume.npy")`,
       `if npy_path.is_file():`,
       `    arr = np.load(npy_path).astype(np.int32)`,
@@ -76,7 +78,7 @@ export function buildPythonReproduceScript(run) {
       `        binder_fraction=${bnd},`,
       `        seed=${seed},`,
       `    )`,
-      `vol = bc.Volume.from_array(arr, voxel_size_um=${voxUm}, label_names={0: "pore", 1: "active", 2: "binder"})`
+      `vol = bc.Volume.from_array(arr, voxel_size_um=${voxUm}, label_names={0: "pore", 1: "${activeName}", 2: "binder"})`
     ].join("\n");
   } else if (run.genKind === "felt") {
     const eps = Number((run.porosity || 0.78).toFixed(3));
@@ -118,14 +120,15 @@ export function buildPythonReproduceScript(run) {
   }
 
   let downstreamBlock = "";
-  if (run.materialClass === "cathode") {
+  if (run.materialClass === "cathode" || run.materialClass === "anode") {
+    const electrodeSide = run.materialClass === "anode" ? "negative" : "positive";
     downstreamBlock = [
-      `    # 3. Compute Faraday Institution BPX / PyBaMM positive-electrode parameters directly from 3D volume`,
+      `    # 3. Compute Faraday Institution BPX / PyBaMM ${electrodeSide}-electrode parameters directly from 3D volume`,
       `    bpx_params = oi.to_pybamm_parameters(`,
       `        vol,`,
       `        electrolyte_phase=0,`,
       `        solid_phase=1,`,
-      `        electrode="positive",`,
+      `        electrode="${electrodeSide}",`,
       `        direction="z",`,
       `    )`,
       `    print("PyBaMM parameter dict:", bpx_params)`
@@ -152,7 +155,9 @@ export function buildPythonReproduceScript(run) {
     ].join("\n");
   }
 
-  const eBulkGpa = run.materialClass === "felt" ? 18.0 : (run.chemistryKey === "lfp_high_rate" ? 115.0 : 140.0);
+  const eBulkGpa = run.materialClass === "felt"
+    ? 18.0
+    : (run.materialClass === "anode" ? 32.0 : (run.chemistryKey === "lfp_high_rate" ? 115.0 : 140.0));
   const smsSolidPhases = run.cbdFrac > 0.002 ? "(1, 2)" : "(1,)";
   const smsBlock = [
     `# 4. Optional 3D Structural Mechanics (SMS staggered MAC finite-volume linear elasticity)`,
@@ -211,16 +216,18 @@ export function buildPythonReproduceScript(run) {
 }
 
 export function buildBpxJson(run) {
-  if (run.materialClass !== "cathode") {
+  if (run.materialClass !== "cathode" && run.materialClass !== "anode") {
     return buildTransportMetricsJson(run);
   }
+  const electrodeKey = run.materialClass === "anode" ? "Negative electrode" : "Positive electrode";
+  const coatThicknessM = run.materialClass === "anode" ? 8.5e-5 : 9.5e-5;
   const bruggemanZ = (run.porosity > 0.01 && run.porosity < 0.999 && run.tau < 50 && run.dEff > 1e-6)
     ? (1.0 - Math.log(run.dEff) / Math.log(run.porosity))
     : 1.5;
   return JSON.stringify({
     Header: {
       BPX: 1.0,
-      Title: `OpenImpala Hub 0.7.2 · OpenImpala 5.4.0 — ${run.label}`,
+      Title: `OpenImpala Hub 0.8.0 · OpenImpala 5.4.0 — ${run.label}`,
       Model: "DFN",
       Provenance: run.provenance
     },
@@ -228,7 +235,7 @@ export function buildBpxJson(run) {
       Cell: {
         "Ambient temperature [K]": 298.15
       },
-      "Positive electrode": {
+      [electrodeKey]: {
         "Porosity": Number(run.porosity.toFixed(5)),
         "Active material volume fraction": Number(Math.max(0, 1 - run.porosity - (run.cbdFrac || 0)).toFixed(5)),
         "Binder fraction": Number((run.cbdFrac || 0).toFixed(5)),
@@ -240,7 +247,7 @@ export function buildBpxJson(run) {
         "Solid conductivity ratio (sigma_eff,Z / sigma_0)": Number(run.sigmaZ.toFixed(5)),
         "Bruggeman exponent (Z)": Number(bruggemanZ.toFixed(4)),
         "Specific surface area [m-1]": Math.round((run.ssaInvUm || 0) * 1e6),
-        "Coating thickness [m]": 9.5e-5
+        "Coating thickness [m]": coatThicknessM
       }
     }
   }, null, 2);
@@ -248,7 +255,7 @@ export function buildBpxJson(run) {
 
 export function buildTransportMetricsJson(run) {
   const payload = {
-    schema: "openimpala_hub.transport_summary.v0.7.2",
+    schema: "openimpala_hub.transport_summary.v0.8.0",
     openimpala_version: "5.4.0",
     label: run.label,
     material_class: run.materialClass,

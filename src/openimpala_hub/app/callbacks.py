@@ -1088,10 +1088,11 @@ def register_callbacks(app: Dash, registry: RunRegistry) -> None:
         kpa_val = float(clamping_kpa if clamping_kpa is not None else 150.0)
         eps_val = float(porosity if porosity is not None else 0.78)
         label_map = {
-            "porousdiff_gallery": f"PorousDiff Carbon Felt ({kpa_val:.0f} kPa)",
+            "porousdiff_gallery": f"PorousDiff Generated ({kpa_val:.0f} kPa — not measured XCT)",
             "two_phase_xct": "Real 2-Phase Porous XCT (100³)",
             "carbon_felt": f"Custom Carbon Felt ({kpa_val:.0f} kPa)",
             "multiphase_electrode": f"3-Phase Cathode ({eps_val * 100:.0f}% pore)",
+            "flake_graphite_anode": f"3-Phase Flake Graphite Anode ({eps_val * 100:.0f}% pore)",
             "overlapping_spheres": f"Sphere Packing ({eps_val * 100:.0f}% pore)",
             "gaussian_blobs": f"Porous Foam ({eps_val * 100:.0f}% pore)",
             "benchmark_dataset": "Benchmark 8-Sphere Pack",
@@ -1106,7 +1107,7 @@ def register_callbacks(app: Dash, registry: RunRegistry) -> None:
         solid_phases = () if actual_kind == "open_cube" else (1, 2)
         phase_diffs = (
             {0: 1.0, 1: 0.0, 2: 0.18}
-            if actual_kind == "multiphase_electrode"
+            if actual_kind in ("multiphase_electrode", "flake_graphite_anode")
             else {0: 1.0, 1: 0.0}
         )
         ms = MicrostructureSpec(

@@ -1,10 +1,10 @@
 """Microstructure synthesis, benchmark loading, out-of-core uploads, and PorousDiff gallery loader.
 
 Supports four honest `data_origin` provenance categories:
-- `'synthetic'`: Procedural 3D generators (`carbon_felt`, `gaussian_blobs`, `overlapping_spheres`,
-  `multiphase_electrode`, `open_cube`).
-- `'porousdiff'`: Pre-computed Isambard-AI GH200 conditional 3D diffusion `.ome.zarr` stores
-  (or live checkpoint inference when `PorousDiff` + `.pt` weights are mounted).
+- `'synthetic'`: Physics-based periodic DEM / elastica 3D generators (`carbon_felt`,
+  `multiphase_electrode`, `flake_graphite_anode`, `gaussian_blobs`, `overlapping_spheres`, `open_cube`).
+- `'porousdiff'`: Offline-sampled conditional 3D DDPM `.ome.zarr` stores staged via
+  `scripts/stage_porousdiff_gallery.py` (CPU or single GPU, zero Isambard-AI GH200 dependency).
 - `'benchmark_xct'`: Curated SHA-256 verified volumes from `openimpala.datasets`.
 - `'user_upload'`: User-supplied `.ome.zarr`, `.tif`/`.tiff`, `.npy`, or `.h5`/`.hdf5` files
   ingested via `basecoat` out-of-core `open_volume` / `read_ome_zarr`.
@@ -15,16 +15,168 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 from pathlib import Path
-from typing import Any
+import re
+from typing import Any, Callable
 
 import numpy as np
 from scipy import ndimage
+from scipy.spatial import cKDTree
 from basecoat import Volume, VolumeSet, open_volume, read_ome_zarr
 import openimpala as oi
 
 from ..contracts import DataOrigin, MicrostructureSpec
+
+
+def make_mulberry32(seed: int = 42) -> tuple[Callable[[], float], Callable[[], float]]:
+    """Bit-exact Python implementation of `docs_site/js/generators.js::makeRng` (`Mulberry32` + Box-Muller)."""
+    state = [(int(seed) & 0xFFFFFFFF) or 1]
+    spare: list[float | None] = [None]
+
+    def _imul(x: int, y: int) -> int:
+        return ((x & 0xFFFFFFFF) * (y & 0xFFFFFFFF)) & 0xFFFFFFFF
+
+    def unif() -> float:
+        a = (state[0] + 0x6D2B79F5) & 0xFFFFFFFF
+        state[0] = a
+        t = _imul(a ^ (a >> 15), 1 | a)
+        t = ((t + _imul(t ^ (t >> 7), 61 | t)) ^ t) & 0xFFFFFFFF
+        return ((t ^ (t >> 14)) & 0xFFFFFFFF) / 4294967296.0
+
+    def randn() -> float:
+        if spare[0] is not None:
+            v = spare[0]
+            spare[0] = None
+            return v
+        u = 0.0
+        while u <= 1e-12:
+            u = unif()
+        v = unif()
+        mag = math.sqrt(-2.0 * math.log(u))
+        spare[0] = mag * math.sin(2.0 * math.pi * v)
+        return mag * math.cos(2.0 * math.pi * v)
+
+    return unif, randn
+
+
+def _periodic_largest_6comp(mask: np.ndarray) -> np.ndarray:
+    """Return boolean mask of the largest periodic 6-connected component in `mask`."""
+    comp, n_comp = ndimage.label(mask)
+    if n_comp <= 1:
+        return mask.copy()
+    parent = np.arange(n_comp + 1, dtype=np.int32)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = int(parent[x])
+        return x
+
+    def union_pairs(a: np.ndarray, b: np.ndarray) -> None:
+        sel = (a > 0) & (b > 0) & (a != b)
+        if not np.any(sel):
+            return
+        for u, v in zip(a[sel].ravel(), b[sel].ravel()):
+            ru, rv = find(int(u)), find(int(v))
+            if ru != rv:
+                parent[rv] = ru
+
+    union_pairs(comp[0, :, :], comp[-1, :, :])
+    union_pairs(comp[:, 0, :], comp[:, -1, :])
+    union_pairs(comp[:, :, 0], comp[:, :, -1])
+    roots = np.array([find(i) for i in range(n_comp + 1)], dtype=np.int32)
+    mapped = roots[comp]
+    counts = np.bincount(mapped.ravel())
+    counts[0] = 0
+    best = int(np.argmax(counts))
+    return mapped == best
+
+
+def _periodic_phase2_attached_to_phase1(solid: np.ndarray, cand2: np.ndarray) -> np.ndarray:
+    """Retain only `cand2` voxels reachable via periodic 6-connected paths from `solid`."""
+    if not np.any(cand2) or not np.any(solid):
+        return np.zeros_like(cand2, dtype=bool)
+    union_mask = solid | cand2
+    comp, n_comp = ndimage.label(union_mask)
+    if n_comp == 0:
+        return np.zeros_like(cand2, dtype=bool)
+    parent = np.arange(n_comp + 1, dtype=np.int32)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = int(parent[x])
+        return x
+
+    def union_pairs(a: np.ndarray, b: np.ndarray) -> None:
+        sel = (a > 0) & (b > 0) & (a != b)
+        if not np.any(sel):
+            return
+        for u, v in zip(a[sel].ravel(), b[sel].ravel()):
+            ru, rv = find(int(u)), find(int(v))
+            if ru != rv:
+                parent[rv] = ru
+
+    union_pairs(comp[0, :, :], comp[-1, :, :])
+    union_pairs(comp[:, 0, :], comp[:, -1, :])
+    union_pairs(comp[:, :, 0], comp[:, :, -1])
+    roots = np.array([find(i) for i in range(n_comp + 1)], dtype=np.int32)
+    mapped = roots[comp]
+    solid_roots = np.unique(mapped[solid])
+    return cand2 & np.isin(mapped, solid_roots)
+
+
+def _mulberry_floc_field(shape: tuple[int, int, int], seed: int) -> np.ndarray:
+    """Generate a periodic smoothed 3D random field matching JS `makeRng(seed ^ 0xa5a55a5a)`."""
+    nz, ny, nx = shape
+    _, randn = make_mulberry32((int(seed) & 0xFFFFFFFF) ^ 0xA5A55A5A)
+    floc = np.fromiter((randn() for _ in range(nz * ny * nx)), dtype=np.float32, count=nz * ny * nx).reshape(shape)
+    for _ in range(2):
+        floc = 0.25 * np.roll(floc, 1, axis=2) + 0.50 * floc + 0.25 * np.roll(floc, -1, axis=2)
+        floc = 0.25 * np.roll(floc, 1, axis=1) + 0.50 * floc + 0.25 * np.roll(floc, -1, axis=1)
+        floc = 0.25 * np.roll(floc, 1, axis=0) + 0.50 * floc + 0.25 * np.roll(floc, -1, axis=0)
+    return floc
+
+
+def synthesize_pseudo_xct_greyscale(
+    phase: np.ndarray,
+    sdf: np.ndarray | None = None,
+    *,
+    seed: int = 42,
+) -> np.ndarray:
+    """Synthesise an 8-bit `uint8` pseudo-XCT attenuation volume matching JS `synthesizePseudoXctGreyscale3D`."""
+    arr = np.asarray(phase)
+    shape = arr.shape
+    n_tot = int(arr.size)
+    _, randn = make_mulberry32((int(seed) & 0xFFFFFFFF) ^ 0x9E3779B9)
+    noise = np.fromiter((randn() for _ in range(n_tot)), dtype=np.float32, count=n_tot).reshape(shape)
+    mu = np.where(arr == 1, 194.0, np.where(arr == 2, 116.0, 38.0)).astype(np.float32)
+    if sdf is not None:
+        s = np.asarray(sdf, dtype=np.float32)
+        lap = (
+            np.roll(s, 1, axis=2)
+            + np.roll(s, -1, axis=2)
+            + np.roll(s, 1, axis=1)
+            + np.roll(s, -1, axis=1)
+            + np.roll(s, 1, axis=0)
+            + np.roll(s, -1, axis=0)
+            - 6.0 * s
+        )
+        mu = np.where(np.abs(s) < 1.8, mu - 9.0 * lap, mu)
+    return np.clip(np.rint(mu + 5.2 * noise), 0, 255).astype(np.uint8)
+
+
+def _read_zattrs_provenance(store_path: Path) -> dict[str, Any] | None:
+    zattrs = store_path / ".zattrs"
+    if not zattrs.is_file():
+        return None
+    try:
+        data = json.loads(zattrs.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("porousdiff_provenance"), dict):
+            return dict(data["porousdiff_provenance"])
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 def _repo_porousdiff_dir() -> Path:
@@ -50,7 +202,14 @@ def list_porousdiff_gallery(gallery_dir: str | Path | None = None) -> list[dict[
                     rel = Path(str(item.get("path", "")))
                     full = (root / rel).resolve() if not rel.is_absolute() else rel
                     if full.exists():
-                        entries.append({**item, "resolved_path": str(full)})
+                        prov = item.get("porousdiff_provenance") or _read_zattrs_provenance(full)
+                        entries.append(
+                            {
+                                **item,
+                                "resolved_path": str(full),
+                                "porousdiff_provenance": prov,
+                            }
+                        )
                 if entries:
                     return entries
         except (OSError, ValueError):
@@ -60,159 +219,568 @@ def list_porousdiff_gallery(gallery_dir: str | Path | None = None) -> list[dict[
         name_low = candidate.name.lower()
         if candidate.is_dir() and (name_low.endswith(".ome.zarr") or name_low.endswith(".zarr")):
             kpa_match = re.search(r"(\d+(?:\.\d+)?)\s*kpa", name_low)
+            prov = _read_zattrs_provenance(candidate)
+            cond_kpa = (
+                prov.get("sampling_parameters", {}).get("conditioning", {}).get("clamping_kpa")
+                if isinstance(prov, dict)
+                else None
+            )
+            kpa_val = float(cond_kpa) if cond_kpa is not None else (float(kpa_match.group(1)) if kpa_match else 150.0)
             entries.append(
                 {
                     "id": candidate.stem.removesuffix(".ome"),
-                    "label": candidate.name,
-                    "clamping_kpa": float(kpa_match.group(1)) if kpa_match else 150.0,
+                    "label": f"PorousDiff Generated ({kpa_val:.0f} kPa) — Not Measured XCT",
+                    "ui_badge": "Generated (PorousDiff 3D DDPM — not measured XCT)",
+                    "clamping_kpa": kpa_val,
                     "resolved_path": str(candidate.resolve()),
+                    "porousdiff_provenance": prov,
                 }
             )
         elif candidate.is_file() and name_low.endswith((".tif", ".tiff", ".npy")):
             kpa_match = re.search(r"(\d+(?:\.\d+)?)\s*kpa", name_low)
+            kpa_val = float(kpa_match.group(1)) if kpa_match else 150.0
             entries.append(
                 {
                     "id": candidate.stem,
-                    "label": candidate.name,
-                    "clamping_kpa": float(kpa_match.group(1)) if kpa_match else 150.0,
+                    "label": f"PorousDiff Generated ({kpa_val:.0f} kPa) — Not Measured XCT",
+                    "ui_badge": "Generated (PorousDiff 3D DDPM — not measured XCT)",
+                    "clamping_kpa": kpa_val,
                     "resolved_path": str(candidate.resolve()),
+                    "porousdiff_provenance": None,
                 }
             )
     return entries
 
 
 def strain_from_clamping_kpa(clamping_kpa: float) -> float:
-    """Map physical clamping load `sigma` [kPa] (`0..600 kPa`) to compressive strain `eps_z` (`0..0.74`).
+    """Map physical clamping load `P` [kPa] to compressive strain `eps_z` (`0..0.76`).
 
-    Follows the non-linear stiffening law of fibrous carbon-felt electrodes: rapid initial
-    bedding-in below 180 kPa followed by high-load pore throat closure above 320 kPa.
+    Matches `docs_site/js/generators.js::strainFromClampingKpa`, calibrated to the
+    Diamond Light Source Beamline I12 `451 kPa` PAN carbon felt scan (`eps = 62.1%` from `89.2%`).
     """
     p = max(0.0, float(clamping_kpa))
-    return float(0.80 * (1.0 - math.exp(-p / 215.0)))
+    return float(0.785 * (1.0 - math.exp(-p / 186.0)))
 
 
 def generate_carbon_felt(
     shape: tuple[int, int, int] = (64, 64, 64),
     *,
-    base_porosity: float = 0.84,
-    compression_strain: float = 0.18,
-    fiber_radius_vox: float = 1.9,
-    in_plane_bias: float = 0.22,
-    coating_fraction: float = 0.08,
+    base_porosity: float = 0.892,
+    compression_strain: float | None = None,
+    clamping_kpa: float = 195.0,
+    fiber_radius_vox: float = 2.865,
+    in_plane_bias: float = 0.23,
+    coating_fraction: float = 0.0,
     seed: int = 42,
 ) -> np.ndarray:
-    """Synthesise a 3D anisotropic non-woven PAN carbon-felt microstructure `(Nz, Ny, Nx)`.
+    """Synthesise a periodic elastica-draped 3D non-woven PAN carbon-felt microstructure `(Nz, Ny, Nx)`.
 
-    Physics & geometry:
-    - Polydisperse cylindrical PAN carbon fibres (`phase = 1`, lognormal radius CV ~12%) with
-      natural sinusoidal crimp are oriented predominantly in the `XY` bedding plane
-      (`|dz/dl| ~ in_plane_bias`), plus an inclined Z-tie population so Z-clamping brings
-      adjacent fibre mats into electrical percolation.
-    - Tracks exact first- and second-nearest fibre surface signed distances `(d1, d2)` so
-      resin/catalyst binder webs (`phase = 2`) condense preferentially as saddle menisci at
-      fibre crossings (`d1 > 0` and `d1 + d2` minimal) with zero floating islands.
+    Shares the exact `Mulberry32` + periodic chord + elastica contact/bending + 3-pass post-pruning
+    solid mass-conservation specification with `docs_site/js/generators.js::generateCarbonFelt3D`:
+    - Continuous periodic fibres wrap across integer lattice chords (`0` mid-volume stub ends)
+      together with through-thickness needle-punched Z-tie fibres.
+    - Conserves post-pruning solid mass `1 - eps = (1 - base_porosity) / (1 - eps_z)` with
+      `0` floating solid fibres and `0` floating `phase = 2` coating voxels.
     """
     nz, ny, nx = (int(shape[0]), int(shape[1]), int(shape[2]))
-    eps_z = min(max(float(compression_strain), 0.0), 0.76)
-    r_fib = max(1.0, float(fiber_radius_vox))
-    rng = np.random.default_rng(int(seed))
+    n_tot = nz * ny * nx
+    unif, randn = make_mulberry32(seed)
+    eps_z = (
+        min(max(float(compression_strain), 0.0), 0.76)
+        if compression_strain is not None
+        else min(max(strain_from_clamping_kpa(clamping_kpa), 0.0), 0.76)
+    )
+    r_fib = max(1.25, float(fiber_radius_vox))
 
-    base_solid = min(max(1.0 - float(base_porosity), 0.06), 0.55)
-    compaction_factor = 1.0 / max(1.0 - eps_z, 0.22)
-    target_backbone_solid = min(base_solid * compaction_factor, 0.82)
+    base_solid = min(max(1.0 - float(base_porosity), 0.05), 0.45)
+    compaction = 1.0 / max(1.0 - eps_z, 0.22)
+    target_solid_frac = min(0.76, base_solid * compaction)
+    target_solid_vox = round(target_solid_frac * n_tot)
 
-    domain_vol = float(nz * ny * nx)
-    mean_len = 1.35 * float(max(ny, nx))
-    single_fiber_vol = math.pi * (r_fib**2) * mean_len
-    n_fibers = max(14, int(round(1.36 * target_backbone_solid * domain_vol / single_fiber_vol)))
+    Lx, Ly, Lz = float(nx), float(ny), float(nz)
+    Lz0 = Lz * compaction
+    chords = ((1, 0), (0, 1), (1, 1), (1, -1))
+    len_factor = max(0.84, 1.03 - 0.50 * target_solid_frac)
+    target_len_tot = ((target_solid_frac * Lx * Ly * Lz) / (math.pi * r_fib * r_fib)) * len_factor
+    M = 18
+    f_rad_list: list[float] = []
+    f_wrap_list: list[tuple[float, float, float]] = []
+    nodes_list: list[np.ndarray] = []
+    acc_len = 0.0
+    f_count = 0
+    z_amp_scale = max(0.6, min(1.6, float(in_plane_bias) / 0.23))
+    ts = np.arange(M, dtype=np.float64) / float(M)
 
-    nz_uncompressed = float(nz) * compaction_factor
-    z_scale = 1.0 / compaction_factor
-
-    d1 = np.full((nz, ny, nx), 1e6, dtype=np.float32)
-    d2 = np.full((nz, ny, nx), 1e6, dtype=np.float32)
-
-    for i in range(n_fibers):
-        r_loc = r_fib * float(np.clip(math.exp(rng.normal(0.0, 0.12)), 0.78, 1.32))
-        cy = float(rng.uniform(-0.1 * ny, 1.1 * ny))
-        cx = float(rng.uniform(-0.1 * nx, 1.1 * nx))
-        cz_ref = float(rng.uniform(0.0, nz_uncompressed))
-        cz = cz_ref * z_scale
-        if cz < -r_loc - 1.0 or cz > nz + r_loc + 1.0:
-            continue
-
-        phi = float(rng.uniform(0.0, math.pi))
-        if (i % 8) == 0:
-            tilt = float(rng.normal(0.0, 0.52 * (1.0 - 0.45 * eps_z)))
+    while acc_len < target_len_tot and f_count < 320:
+        is_tie = (f_count == 0 or f_count == 2 or (f_count % 6 == 0))
+        if is_tie:
+            mx, my, mz = 0, 0, 1
         else:
-            tilt = float(rng.normal(0.0, float(in_plane_bias) * 0.78 * (1.0 - 0.58 * eps_z)))
+            mx, my = chords[int(math.floor(unif() * len(chords)))]
+            mz = 0
+        r_loc = r_fib * min(1.40, max(0.82, math.exp(0.04 + randn() * 0.15)))
+        x0 = (0.18 + 0.64 * unif()) * Lx if is_tie else unif() * Lx
+        y0 = (0.18 + 0.64 * unif()) * Ly if is_tie else unif() * Ly
+        z0 = 0.0 if is_tie else unif() * Lz0
+        hxy = math.hypot(mx, my) or 1.0
+        amp_xy = (0.9 if is_tie else 2.2) * r_fib * randn()
+        amp_z = 0.0 if is_tie else (1.5 * z_amp_scale * r_fib * randn())
+        ph1, ph2 = unif() * 2.0 * math.pi, unif() * 2.0 * math.pi
+        wz, wy, wx = mz * Lz, my * Ly, mx * Lx
+        s1 = np.sin(2.0 * math.pi * ts + ph1)
+        s2 = np.sin(2.0 * math.pi * ts + ph2)
+        if is_tie:
+            pz = ts * Lz
+            py = y0 + amp_xy * s2
+            px = x0 + amp_xy * s1
+        else:
+            pz = (z0 + amp_z * s2) * (1.0 - eps_z)
+            py = y0 + ts * wy + (mx / hxy) * amp_xy * s1
+            px = x0 + ts * wx - (my / hxy) * amp_xy * s1
+        f_rad_list.append(r_loc)
+        f_wrap_list.append((wz, wy, wx))
+        nodes_list.append(np.column_stack([pz, py, px]))
+        acc_len += math.hypot(wx, wy, wz) * ((r_loc / r_fib) ** 2)
+        f_count += 1
 
-        ux = math.cos(tilt) * math.cos(phi)
-        uy = math.cos(tilt) * math.sin(phi)
-        uz = math.sin(tilt)
-        # In-plane normal for gentle natural PAN fibre waviness/crimp
-        nx_perp, ny_perp = -math.sin(phi), math.cos(phi)
-        crimp_amp = 0.48 * r_loc * float(rng.uniform(0.4, 1.0))
-        crimp_phase = float(rng.uniform(0.0, 2.0 * math.pi))
+    f_rad = np.asarray(f_rad_list, dtype=np.float64)
+    W = np.asarray(f_wrap_list, dtype=np.float64)
+    P = np.stack(nodes_list, axis=0)  # (f_count, M, 3)
+    box_vec = np.array([Lz, Ly, Lx], dtype=np.float64)
+    fid_grid = np.repeat(np.arange(f_count, dtype=np.int32), M)
+    r_node = np.repeat(f_rad, M)
+    r_search = max(2.5, 2.35 * r_fib)
+    contact_factor = 0.82 - 0.14 * eps_z
 
-        half_len = 0.68 * float(max(ny, nx, nz))
-        p0z, p0y, p0x = cz - half_len * uz, cy - half_len * uy, cx - half_len * ux
-        p1z, p1y, p1x = cz + half_len * uz, cy + half_len * uy, cx + half_len * ux
+    for _ in range(14):
+        pts_mod = np.mod(P.reshape(-1, 3), box_vec)
+        pts_mod = np.where(pts_mod >= box_vec, 0.0, pts_mod)
+        tree = cKDTree(pts_mod, boxsize=box_vec)
+        pairs = tree.query_pairs(r=r_search, output_type="ndarray")
+        if len(pairs) > 0:
+            pairs = pairs[fid_grid[pairs[:, 0]] != fid_grid[pairs[:, 1]]]
+            if len(pairs) > 0:
+                ii, jj = pairs[:, 0], pairs[:, 1]
+                dvec = pts_mod[ii] - pts_mod[jj]
+                dvec -= box_vec * np.round(dvec / box_vec)
+                dist = np.linalg.norm(dvec, axis=1) + 1e-9
+                min_d = contact_factor * (r_node[ii] + r_node[jj])
+                ov = dist < min_d
+                if np.any(ov):
+                    ii, jj, dvec, dist, min_d = ii[ov], jj[ov], dvec[ov], dist[ov], min_d[ov]
+                    push = (0.32 * (min_d - dist) / dist)[:, None] * dvec
+                    disp = np.zeros((f_count * M, 3), dtype=np.float64)
+                    np.add.at(disp, ii, push)
+                    np.add.at(disp, jj, -push)
+                    P += np.clip(disp.reshape(f_count, M, 3), -1.1, 1.1)
+        P_prev = np.roll(P, 1, axis=1)
+        P_prev[:, 0, :] -= W
+        P_next = np.roll(P, -1, axis=1)
+        P_next[:, -1, :] += W
+        P += 0.22 * (P_prev - 2.0 * P + P_next)
 
-        pad = int(math.ceil(r_loc * 1.15 + crimp_amp + 2.5))
-        z0 = max(0, int(math.floor(min(p0z, p1z))) - pad)
-        z1 = min(nz, int(math.ceil(max(p0z, p1z))) + pad + 1)
-        y0 = max(0, int(math.floor(min(p0y, p1y))) - pad)
-        y1 = min(ny, int(math.ceil(max(p0y, p1y))) + pad + 1)
-        x0 = max(0, int(math.floor(min(p0x, p1x))) - pad)
-        x1 = min(nx, int(math.ceil(max(p0x, p1x))) + pad + 1)
-        if z0 >= z1 or y0 >= y1 or x0 >= x1:
-            continue
+    # Seat any un-contacted fibre onto the Z-tie-anchored network
+    f_conn = W[:, 0] != 0.0
+    if not np.any(f_conn) and f_count > 0:
+        f_conn[0] = True
+    for _ in range(f_count):
+        if np.all(f_conn):
+            break
+        any_new = False
+        conn_idx = np.where(f_conn)[0]
+        unconn_idx = np.where(~f_conn)[0]
+        conn_pts = P[conn_idx]  # (Nc, M, 3)
+        for f in unconn_idx:
+            dvec = P[f][:, None, None, :] - conn_pts[None, :, :, :]
+            dvec -= box_vec * np.round(dvec / box_vec)
+            dists = np.linalg.norm(dvec, axis=-1)  # (M, Nc, M)
+            lim = 0.72 * (f_rad[f] + f_rad[conn_idx])[None, :, None]
+            if np.any(dists <= lim):
+                f_conn[f] = True
+                any_new = True
+        if not any_new:
+            orphan = int(np.where(~f_conn)[0][0])
+            conn_idx = np.where(f_conn)[0]
+            conn_pts = P[conn_idx]
+            dvec = conn_pts[None, :, :, :] - P[orphan][:, None, None, :]
+            dvec -= box_vec * np.round(dvec / box_vec)
+            dists = np.linalg.norm(dvec, axis=-1) + 1e-9
+            r_sum = 0.68 * (f_rad[orphan] + f_rad[conn_idx])[None, :, None]
+            gaps = dists - r_sum
+            idx_min = np.unravel_index(int(np.argmin(gaps)), gaps.shape)
+            best_gap = float(gaps[idx_min])
+            if best_gap > 0.0:
+                best_vec = dvec[idx_min]
+                best_dist = float(dists[idx_min])
+                P[orphan] += best_vec * (best_gap / best_dist)
+            f_conn[orphan] = True
 
-        zz, yy, xx = np.ogrid[z0:z1, y0:y1, x0:x1]
-        dz = zz - p0z
-        dy = yy - p0y
-        dx = xx - p0x
-        vz, vy, vx = (p1z - p0z), (p1y - p0y), (p1x - p0x)
-        seg_len2 = max(vz * vz + vy * vy + vx * vx, 1e-9)
-        t = np.clip((dz * vz + dy * vy + dx * vx) / seg_len2, 0.0, 1.0).astype(np.float32)
-        wave = crimp_amp * np.sin(2.0 * math.pi * 1.35 * t + crimp_phase)
-        # Area-conserving Z-contact flattening: widens fibre in XY while compressing Z height
-        z_squash = math.sqrt(1.0 + 0.34 * eps_z)
-        xy_inv = 1.0 / z_squash
-        rz = (dz - t * vz) * z_squash
-        ry = (dy - (t * vy + wave * ny_perp)) * xy_inv
-        rx = (dx - (t * vx + wave * nx_perp)) * xy_inv
-        sdf_loc = np.sqrt(rz * rz + ry * ry + rx * rx).astype(np.float32) - np.float32(r_loc)
+    rho1 = np.full((nz, ny, nx), 32.0, dtype=np.float32)
+    rho2 = np.full((nz, ny, nx), 32.0, dtype=np.float32)
+    z_squash = np.float32(1.0 + 0.04 * eps_z)
+    xy_inv = np.float32(1.0 / float(z_squash))
 
-        sub1 = d1[z0:z1, y0:y1, x0:x1]
-        sub2 = d2[z0:z1, y0:y1, x0:x1]
-        closer = sdf_loc < sub1
-        second = (~closer) & (sdf_loc < sub2)
-        sub2[closer] = sub1[closer]
-        sub1[closer] = sdf_loc[closer]
-        sub2[second] = sdf_loc[second]
+    for f in range(f_count):
+        r_loc = float(f_rad[f])
+        inv_r = np.float32(1.0 / r_loc)
+        pad = math.ceil(r_loc * 1.65 + 2.2)
+        P_next = np.roll(P[f], -1, axis=0)
+        P_next[-1] += W[f]
+        for k in range(M):
+            a = P[f, k]
+            b = P_next[k]
+            mid = 0.5 * (a + b)
+            ab = b - a
+            ab2 = float(np.dot(ab, ab)) + 1e-12
+            half = 0.5 * np.abs(ab)
+            rz, ry, rx = math.ceil(half[0] + pad), math.ceil(half[1] + pad), math.ceil(half[2] + pad)
+            cm = np.floor(mid + 0.5).astype(np.int32)
+            oz = np.arange(-rz, rz + 1, dtype=np.float32)
+            oy = np.arange(-ry, ry + 1, dtype=np.float32)
+            ox = np.arange(-rx, rx + 1, dtype=np.float32)
+            iz = ((cm[0] + oz.astype(np.int32)) % nz)[:, None, None]
+            iy = ((cm[1] + oy.astype(np.int32)) % ny)[None, :, None]
+            ix = ((cm[2] + ox.astype(np.int32)) % nx)[None, None, :]
+            qz = (cm[0] + oz + 0.5 - a[0])[:, None, None]
+            qy = (cm[1] + oy + 0.5 - a[1])[None, :, None]
+            qx = (cm[2] + ox + 0.5 - a[2])[None, None, :]
+            t_seg = np.clip((qz * ab[0] + qy * ab[1] + qx * ab[2]) / ab2, 0.0, 1.0)
+            dz = (qz - t_seg * ab[0]) * z_squash
+            dy = (qy - t_seg * ab[1]) * xy_inv
+            dx = (qx - t_seg * ab[2]) * xy_inv
+            rn = np.sqrt(dz * dz + dy * dy + dx * dx) * inv_r
+            sub1 = rho1[iz, iy, ix]
+            sub2 = rho2[iz, iy, ix]
+            m1 = rn < sub1
+            if np.any(m1):
+                sub2 = np.where(m1, sub1, np.where(rn < sub2, rn, sub2))
+                sub1 = np.where(m1, rn, sub1)
+                rho1[iz, iy, ix] = sub1
+                rho2[iz, iy, ix] = sub2
+            else:
+                m2 = rn < sub2
+                if np.any(m2):
+                    rho2[iz, iy, ix] = np.where(m2, rn, sub2)
 
-    vol = np.where(d1 <= 0.0, 1, 0).astype(np.int32)
+    lam = float(np.quantile(rho1, target_solid_frac))
+    solid = np.zeros((nz, ny, nx), dtype=bool)
+    for p_idx in range(3):
+        raw_solid = rho1 <= lam
+        solid = _periodic_largest_6comp(raw_solid)
+        kept = int(solid.sum())
+        pruned = int(raw_solid.sum()) - kept
+        if abs(target_solid_vox - kept) <= max(4, round(0.0005 * n_tot)) or p_idx == 2:
+            break
+        lam = float(np.quantile(rho1, min(0.85, (target_solid_vox + pruned) / n_tot)))
 
-    # Deposit saddle-neck resin/catalyst meniscus (`phase = 2`) at fibre crossings & adjacent surface
-    coat_target = max(0.0, float(coating_fraction)) * compaction_factor
+    vol = np.where(solid, 1, 0).astype(np.int32)
+    coat_target = min(0.18, max(0.0, float(coating_fraction)))
     if coat_target > 1e-4:
-        dilated = ndimage.binary_dilation(vol == 1, iterations=2)
-        shell_mask = dilated & (vol == 0)
-        shell_count = int(np.count_nonzero(shell_mask))
-        if shell_count > 0:
-            # Saddle score: lowest where two fibres cross (d1 small AND d2 small)
-            saddle_dist = d1 + 0.55 * np.minimum(d2, 4.5 * r_fib)
-            desired_vox = min(shell_count, int(round(coat_target * domain_vol)))
-            if desired_vox > 0:
-                scores = saddle_dist[shell_mask]
-                q = min(1.0, float(desired_vox) / float(shell_count))
-                thresh = float(np.quantile(scores, q))
-                cand = shell_mask & (saddle_dist <= thresh)
-                # Keep only meniscus voxels 26-connected to solid fibres so zero islands float
-                touch = ndimage.binary_dilation(vol == 1, structure=np.ones((3, 3, 3), dtype=bool))
-                vol[cand & touch] = 2
+        sdf_out = (rho1 - lam) * np.float32(r_fib)
+        max_shell_dist = max(2.0, 0.90 * r_fib)
+        cand_mask = (~solid) & (sdf_out <= max_shell_dist)
+        cand_count = int(np.count_nonzero(cand_mask))
+        target_coat_vox = round(coat_target * n_tot)
+        if cand_count > 0 and target_coat_vox > 0:
+            s2 = np.clip((rho2 - lam) * r_fib, 0.0, 4.5 * r_fib)
+            scores_all = sdf_out + 0.58 * s2
+            cand_scores = scores_all[cand_mask]
+            want_coat = min(cand_count, target_coat_vox)
+            for p_idx in range(2):
+                thr = float(np.quantile(cand_scores, min(1.0, want_coat / cand_count)))
+                coat_raw = cand_mask & (scores_all <= thr)
+                coat_kept = _periodic_phase2_attached_to_phase1(solid, coat_raw)
+                kept_c = int(coat_kept.sum())
+                pruned_c = int(coat_raw.sum()) - kept_c
+                if abs(target_coat_vox - kept_c) <= max(4, round(0.001 * n_tot)) or p_idx == 1:
+                    vol[coat_kept] = 2
+                    break
+                want_coat = min(cand_count, target_coat_vox + pruned_c)
+
+    return np.ascontiguousarray(vol, dtype=np.int32)
+
+
+def _generate_calendered_granular_core(
+    shape: tuple[int, int, int] = (64, 64, 64),
+    *,
+    porosity: float | None = None,
+    uncalendered_porosity: float | None = None,
+    calender_strain: float = 0.20,
+    binder_fraction: float | None = None,
+    binder_solid_share: float | None = None,
+    median_radius_vox: float = 4.2,
+    aspect_ob: float = 1.0,
+    seed: int = 108,
+) -> np.ndarray:
+    """Shared Periodic DEM + Z-Calendering + Disjoint Laguerre Flat Contacts + Patchy Floc CBD."""
+    nz, ny, nx = (int(shape[0]), int(shape[1]), int(shape[2]))
+    n_tot = nz * ny * nx
+    unif, randn = make_mulberry32(seed)
+    strain = min(max(float(calender_strain), 0.0), 0.42)
+    Lx, Ly, Lz = float(nx), float(ny), float(nz)
+    Lz0 = Lz / (1.0 - strain)
+
+    if uncalendered_porosity is not None:
+        eps0 = min(max(float(uncalendered_porosity), 0.25), 0.78)
+        solid0 = 1.0 - eps0
+        if binder_solid_share is not None:
+            share = min(max(float(binder_solid_share), 0.0), 0.42)
+        elif binder_fraction is not None:
+            share = min(max(float(binder_fraction), 0.0) / max(1e-6, solid0), 0.42)
+        else:
+            share = 0.08 if aspect_ob > 1.2 else 0.16
+        active0 = solid0 * (1.0 - share)
+        cbd0 = solid0 * share
+        target_active_frac = min(0.88, active0 / (1.0 - strain))
+        target_cbd_frac = min(0.92 - target_active_frac, cbd0 / (1.0 - strain))
+    else:
+        pore_target = min(max(float(0.35 if porosity is None else porosity), 0.12), 0.80)
+        solid_at_strain = 1.0 - pore_target
+        if binder_solid_share is not None:
+            cbd_at_strain = solid_at_strain * min(max(float(binder_solid_share), 0.0), 0.42)
+        else:
+            cbd_at_strain = min(solid_at_strain * 0.42, max(0.0, float(0.12 if binder_fraction is None else binder_fraction)))
+        target_active_frac = max(0.08, solid_at_strain - cbd_at_strain)
+        target_cbd_frac = max(0.0, cbd_at_strain)
+        active0 = target_active_frac * (1.0 - strain)
+        cbd0 = target_cbd_frac * (1.0 - strain)
+
+    target_active_vox = round(target_active_frac * n_tot)
+    target_cbd_vox = round(target_cbd_frac * n_tot)
+
+    r_med = max(2.2, float(median_radius_vox))
+    vol0 = Lx * Ly * Lz0
+    target_act_vol0 = active0 * vol0
+    radii: list[float] = []
+    normals: list[tuple[float, float, float]] = []
+    sum_vol = 0.0
+
+    while sum_vol < target_act_vol0 and len(radii) < 15000:
+        is_fine = (len(radii) % 4 == 0)
+        s = math.exp(-0.28 + randn() * 0.14) if is_fine else math.exp(0.05 + randn() * 0.16)
+        r_eq = r_med * min(1.45, max(0.55, s))
+        v = (4.0 / 3.0) * math.pi * (r_eq**3)
+        if sum_vol + v > target_act_vol0 * 1.015 and len(radii) > 12:
+            break
+        radii.append(r_eq)
+        tilt0 = (0.55 if aspect_ob > 1.2 else 1.57) * randn()
+        phi0 = unif() * math.pi * 2.0
+        nz0 = math.cos(tilt0) / (1.0 - strain)
+        ny0 = math.sin(tilt0) * math.sin(phi0)
+        nx0 = math.sin(tilt0) * math.cos(phi0)
+        nn = math.hypot(nz0, ny0, nx0) + 1e-12
+        normals.append((nz0 / nn, ny0 / nn, nx0 / nn))
+        sum_vol += v
+
+    n_part = len(radii)
+    v_scale = (target_act_vol0 / max(1e-9, sum_vol)) ** (1.0 / 3.0)
+    rad = np.asarray(radii, dtype=np.float64) * v_scale
+    norm_arr = np.asarray(normals, dtype=np.float64)
+    r_max = float(rad.max())
+
+    g_side = max(1, math.ceil(n_part ** (1.0 / 3.0)))
+    total_cells = g_side**3
+    order = list(range(total_cells))
+    for k in range(total_cells - 1, 0, -1):
+        j = int(math.floor(unif() * (k + 1)))
+        order[k], order[j] = order[j], order[k]
+
+    cz = np.empty(n_part, dtype=np.float64)
+    cy = np.empty(n_part, dtype=np.float64)
+    cx = np.empty(n_part, dtype=np.float64)
+    for i in range(n_part):
+        cell = order[i % total_cells]
+        iz = cell // (g_side * g_side)
+        iy = (cell // g_side) % g_side
+        ix = cell % g_side
+        cz[i] = ((iz + 0.15 + 0.70 * unif()) / g_side) * Lz0
+        cy[i] = ((iy + 0.15 + 0.70 * unif()) / g_side) * Ly
+        cx[i] = ((ix + 0.15 + 0.70 * unif()) / g_side) * Lx
+
+    def relax_periodic_dem(box_z: float, steps: int, overlap_tol: float) -> None:
+        r_search = max(3.0, 2.15 * r_max * (aspect_ob ** (1.0 / 3.0)))
+        z_metric = 1.35 if aspect_ob > 1.2 else 1.0
+        xy_metric = 0.86 if aspect_ob > 1.2 else 1.0
+        box_vec = np.array([box_z, Ly, Lx], dtype=np.float64)
+        for _ in range(steps):
+            pts = np.mod(np.column_stack([cz, cy, cx]), box_vec)
+            pts = np.where(pts >= box_vec, 0.0, pts)
+            tree = cKDTree(pts, boxsize=box_vec)
+            pairs = tree.query_pairs(r=r_search, output_type="ndarray")
+            if len(pairs) == 0:
+                break
+            ii, jj = pairs[:, 0], pairs[:, 1]
+            dz = cz[ii] - cz[jj]
+            dz -= box_z * np.round(dz / box_z)
+            dy = cy[ii] - cy[jj]
+            dy -= Ly * np.round(dy / Ly)
+            dx = cx[ii] - cx[jj]
+            dx -= Lx * np.round(dx / Lx)
+            d_eff = np.sqrt((dz * z_metric) ** 2 + (dy * xy_metric) ** 2 + (dx * xy_metric) ** 2) + 1e-9
+            r_sum = (rad[ii] + rad[jj]) * (1.0 - overlap_tol)
+            ov = d_eff < r_sum
+            if not np.any(ov):
+                break
+            ii, jj = ii[ov], jj[ov]
+            dz, dy, dx, d_eff, r_sum = dz[ov], dy[ov], dx[ov], d_eff[ov], r_sum[ov]
+            push = 0.34 * (r_sum - d_eff) / d_eff
+            fz = np.bincount(ii, weights=dz * push, minlength=n_part) - np.bincount(jj, weights=dz * push, minlength=n_part)
+            fy = np.bincount(ii, weights=dy * push, minlength=n_part) - np.bincount(jj, weights=dy * push, minlength=n_part)
+            fx = np.bincount(ii, weights=dx * push, minlength=n_part) - np.bincount(jj, weights=dx * push, minlength=n_part)
+            cz[:] = (cz + np.clip(fz, -1.5, 1.5)) % box_z
+            cy[:] = (cy + np.clip(fy, -1.5, 1.5)) % Ly
+            cx[:] = (cx + np.clip(fx, -1.5, 1.5)) % Lx
+
+    relax_periodic_dem(Lz0, 16, 0.015)
+    cz *= (1.0 - strain)
+    relax_periodic_dem(Lz, 22, 0.025 + 0.22 * strain)
+
+    # Seat any under-coordinated rattler onto its nearest neighbour
+    if n_part > 1:
+        box_f = np.array([Lz, Ly, Lx], dtype=np.float64)
+        pts = np.mod(np.column_stack([cz, cy, cx]), box_f)
+        pts = np.where(pts >= box_f, 0.0, pts)
+        tree = cKDTree(pts, boxsize=box_f)
+        _, nn_idx = tree.query(pts, k=min(8, n_part))
+        for i in range(n_part):
+            best_gap = 1e9
+            best_j = -1
+            for j_raw in np.atleast_1d(nn_idx[i])[1:]:
+                j = int(j_raw)
+                dz = cz[j] - cz[i]
+                dz -= Lz * round(dz / Lz)
+                dy = cy[j] - cy[i]
+                dy -= Ly * round(dy / Ly)
+                dx = cx[j] - cx[i]
+                dx -= Lx * round(dx / Lx)
+                gap = math.hypot(dz, dy, dx) - (rad[i] + rad[j])
+                if gap < best_gap:
+                    best_gap = gap
+                    best_j = j
+            if best_gap > -0.22 and best_j >= 0:
+                dz = cz[best_j] - cz[i]
+                dz -= Lz * round(dz / Lz)
+                dy = cy[best_j] - cy[i]
+                dy -= Ly * round(dy / Ly)
+                dx = cx[best_j] - cx[i]
+                dx -= Lx * round(dx / Lx)
+                d = math.hypot(dz, dy, dx) + 1e-9
+                shift = best_gap + 0.26
+                cz[i] = (cz[i] + (dz / d) * shift) % Lz
+                cy[i] = (cy[i] + (dy / d) * shift) % Ly
+                cx[i] = (cx[i] + (dx / d) * shift) % Lx
+
+    # Disjoint Laguerre Power-Diagram Rasterisation
+    power1 = np.full((nz, ny, nx), 1e9, dtype=np.float32)
+    power2 = np.full((nz, ny, nx), 1e9, dtype=np.float32)
+    rho1 = np.full((nz, ny, nx), 32.0, dtype=np.float32)
+    rho2 = np.full((nz, ny, nx), 32.0, dtype=np.float32)
+    r_own = np.full((nz, ny, nx), r_med, dtype=np.float32)
+
+    is_oblate = aspect_ob > 1.05
+    ob_short = aspect_ob ** (2.0 / 3.0)
+    ob_long = 1.0 / (aspect_ob ** (1.0 / 3.0))
+    max_stretch = (1.0 / ob_long) if is_oblate else 1.0
+
+    for i in range(n_part):
+        Ri = float(rad[i])
+        Ri2 = np.float32(Ri * Ri)
+        inv_Ri = np.float32(1.0 / Ri)
+        nz_u, ny_u, nx_u = float(norm_arr[i, 0]), float(norm_arr[i, 1]), float(norm_arr[i, 2])
+        if is_oblate:
+            a_long = Ri * max_stretch * 1.18 + 2.0
+            a_short = (Ri / ob_short) * 1.18 + 2.0
+            rz = math.ceil(math.hypot(nz_u * a_short, math.sqrt(max(0.0, 1.0 - nz_u * nz_u)) * a_long))
+            ry = math.ceil(math.hypot(ny_u * a_short, math.sqrt(max(0.0, 1.0 - ny_u * ny_u)) * a_long))
+            rx = math.ceil(math.hypot(nx_u * a_short, math.sqrt(max(0.0, 1.0 - nx_u * nx_u)) * a_long))
+        else:
+            rz = ry = rx = math.ceil(Ri * 1.18 + 2.2)
+
+        czi, cyi, cxi = float(cz[i]), float(cy[i]), float(cx[i])
+        rzi, ryi, rxi = int(math.floor(czi + 0.5)), int(math.floor(cyi + 0.5)), int(math.floor(cxi + 0.5))
+        oz = np.arange(-rz, rz + 1, dtype=np.float32)
+        oy = np.arange(-ry, ry + 1, dtype=np.float32)
+        ox = np.arange(-rx, rx + 1, dtype=np.float32)
+        iz = ((rzi + oz.astype(np.int32)) % nz)[:, None, None]
+        iy = ((ryi + oy.astype(np.int32)) % ny)[None, :, None]
+        ix = ((rxi + ox.astype(np.int32)) % nx)[None, None, :]
+        dz = (rzi + oz + 0.5 - czi)[:, None, None]
+        dy = (ryi + oy + 0.5 - cyi)[None, :, None]
+        dx = (rxi + ox + 0.5 - cxi)[None, None, :]
+
+        if is_oblate:
+            dot_n = dz * nz_u + dy * ny_u + dx * nx_u
+            pz = dz - dot_n * nz_u
+            py = dy - dot_n * ny_u
+            px = dx - dot_n * nx_u
+            r2 = (dot_n * ob_short) ** 2 + (pz * pz + py * py + px * px) * (ob_long * ob_long)
+        else:
+            r2 = dz * dz + dy * dy + dx * dx
+
+        pwr = r2 - Ri2
+        p1_sub = power1[iz, iy, ix]
+        p2_sub = power2[iz, iy, ix]
+        m1 = pwr < p1_sub
+        if np.any(m1):
+            rho_new = np.sqrt(r2) * inv_Ri
+            r1_sub = rho1[iz, iy, ix]
+            r2_sub = rho2[iz, iy, ix]
+            ro_sub = r_own[iz, iy, ix]
+            p2_new = np.where(m1, p1_sub, np.where(pwr < p2_sub, pwr, p2_sub))
+            r2_new = np.where(m1, r1_sub, np.where(pwr < p2_sub, rho_new, r2_sub))
+            p1_new = np.where(m1, pwr, p1_sub)
+            r1_new = np.where(m1, rho_new, r1_sub)
+            ro_new = np.where(m1, np.float32(Ri), ro_sub)
+            power1[iz, iy, ix] = p1_new
+            power2[iz, iy, ix] = p2_new
+            rho1[iz, iy, ix] = r1_new
+            rho2[iz, iy, ix] = r2_new
+            r_own[iz, iy, ix] = ro_new
+        else:
+            m2 = pwr < p2_sub
+            if np.any(m2):
+                rho_new = np.sqrt(r2) * inv_Ri
+                power2[iz, iy, ix] = np.where(m2, pwr, p2_sub)
+                rho2[iz, iy, ix] = np.where(m2, rho_new, rho2[iz, iy, ix])
+
+    # Two-pass post-pruning mass conservation for active solid (`phase == 1`)
+    lam = float(np.quantile(rho1, target_active_frac))
+    solid = np.zeros((nz, ny, nx), dtype=bool)
+    for p_idx in range(2):
+        raw_solid = rho1 <= lam
+        solid = _periodic_largest_6comp(raw_solid)
+        kept = int(solid.sum())
+        pruned = int(raw_solid.sum()) - kept
+        if abs(target_active_vox - kept) <= max(4, round(0.0005 * n_tot)) or p_idx == 1:
+            break
+        adj_frac = min(0.92, (target_active_vox + pruned) / n_tot)
+        lam = float(np.quantile(rho1, adj_frac))
+
+    s_sphere = (rho1 - lam) * r_own
+    seam = 0.25 * (power2 - power1) / np.maximum(1.5, r_own)
+    sdf_active = np.where(solid, np.maximum(s_sphere, -0.10 - seam), np.maximum(0.04, s_sphere)).astype(np.float32)
+
+    vol = np.where(solid, 1, 0).astype(np.int32)
+    if target_cbd_vox > 0:
+        floc = _mulberry_floc_field((nz, ny, nx), seed)
+        max_reach = max(2.2, 0.68 * r_med)
+        cand_mask = (~solid) & (sdf_active <= max_reach)
+        cand_count = int(np.count_nonzero(cand_mask))
+        if cand_count > 0:
+            s2 = np.clip((rho2 - lam) * r_own, 0.0, 3.5 * r_med)
+            scores_all = sdf_active + 0.55 * s2 - 1.85 * floc
+            cand_scores = scores_all[cand_mask]
+            want_cbd = min(cand_count, target_cbd_vox)
+            for p_idx in range(2):
+                thr = float(np.quantile(cand_scores, min(1.0, want_cbd / cand_count)))
+                cbd_raw = cand_mask & (scores_all <= thr)
+                cbd_kept = _periodic_phase2_attached_to_phase1(solid, cbd_raw)
+                kept_c = int(cbd_kept.sum())
+                pruned_c = int(cbd_raw.sum()) - kept_c
+                if abs(target_cbd_vox - kept_c) <= max(4, round(0.001 * n_tot)) or p_idx == 1:
+                    vol[cbd_kept] = 2
+                    break
+                want_cbd = min(cand_count, target_cbd_vox + pruned_c)
 
     return np.ascontiguousarray(vol, dtype=np.int32)
 
@@ -220,110 +788,66 @@ def generate_carbon_felt(
 def generate_calendered_cathode(
     shape: tuple[int, int, int] = (64, 64, 64),
     *,
-    porosity: float = 0.35,
-    binder_fraction: float = 0.12,
-    median_radius_vox: float = 5.2,
-    calender_strain: float = 0.10,
+    porosity: float | None = None,
+    uncalendered_porosity: float | None = None,
+    binder_fraction: float | None = None,
+    binder_solid_share: float | None = None,
+    median_radius_vox: float = 3.03,
+    calender_strain: float = 0.18,
     seed: int = 108,
 ) -> np.ndarray:
-    """Synthesise a 3-phase calendered granular battery electrode `(Nz, Ny, Nx)`.
+    """Synthesise a 3-phase calendered granular NMC / LFP battery cathode `(Nz, Ny, Nx)`.
 
     - `0`: Electrolyte pore network
-    - `1`: Polydisperse lognormal active-material secondary particles (NMC / LFP),
-      contact-relaxed so particles form a mechanically self-supporting 3D granular skeleton
-      (zero floating mid-air spheres).
-    - `2`: Nanoporous Carbon–Binder Domain (`CBD`) condensed as capillary meniscus bridges
-      inside inter-particle saddle throats (`d1 + 0.65 * d2` minimal).
+    - `1`: Polydisperse active-material secondary particles with periodic DEM Z-calendering,
+      disjoint Laguerre flat radical-plane contact facets, and 2-pass post-pruning mass conservation
+      (`0` floating particles).
+    - `2`: Patchy flocculated interstitial Carbon-Binder Domain (`CBD`) strictly `6-connected` to `phase = 1`.
     """
-    nz, ny, nx = (int(shape[0]), int(shape[1]), int(shape[2]))
-    pore_target = min(max(float(porosity), 0.12), 0.80)
-    solid_total_target = 1.0 - pore_target
-    cbd_target = min(max(float(binder_fraction), 0.0), solid_total_target * 0.42)
-    active_target = max(0.08, solid_total_target - cbd_target)
-
-    r_med = max(2.2, float(median_radius_vox))
-    rng = np.random.default_rng(int(seed))
-    domain_vol = float(nz * ny * nx)
-    mean_v = (4.0 / 3.0) * math.pi * (r_med**3) * math.exp(4.5 * (0.18**2))
-    n_part = max(12, int(round(1.22 * active_target * domain_vol / mean_v)))
-
-    radii = (r_med * np.clip(np.exp(rng.normal(0.0, 0.18, size=n_part)), 0.65, 1.55)).astype(np.float64)
-    centers = np.column_stack(
-        [
-            rng.uniform(0.0, float(nz), size=n_part),
-            rng.uniform(0.0, float(ny), size=n_part),
-            rng.uniform(0.0, float(nx), size=n_part),
-        ]
+    use_uncal = uncalendered_porosity if uncalendered_porosity is not None else (0.50 if porosity is None else None)
+    return _generate_calendered_granular_core(
+        shape,
+        porosity=porosity,
+        uncalendered_porosity=use_uncal,
+        calender_strain=calender_strain,
+        binder_fraction=binder_fraction,
+        binder_solid_share=binder_solid_share,
+        median_radius_vox=median_radius_vox,
+        aspect_ob=1.0,
+        seed=seed,
     )
 
-    # Iterative soft-sphere contact relaxation: prevent severe overlap while pulling floaters into contact
-    dims = np.array([float(nz), float(ny), float(nx)], dtype=np.float64)
-    for _ in range(18):
-        diff = centers[:, None, :] - centers[None, :, :]
-        dist = np.linalg.norm(diff, axis=2) + np.eye(n_part) * 1e9
-        r_sum = radii[:, None] + radii[None, :]
-        # Repel overlaps deeper than 14% necking
-        overlap = (0.88 * r_sum) - dist
-        mask_ov = overlap > 0.0
-        if np.any(mask_ov):
-            unit = diff / dist[:, :, None]
-            disp = np.sum(unit * (overlap * mask_ov)[:, :, None] * 0.28, axis=1)
-            centers = np.clip(centers + disp, 0.0, dims)
-        # Pull any particle whose nearest neighbour is > 0.96 * r_sum toward its nearest neighbour
-        nn_idx = np.argmin(dist - r_sum, axis=1)
-        nn_gap = dist[np.arange(n_part), nn_idx] - 0.94 * r_sum[np.arange(n_part), nn_idx]
-        floaters = nn_gap > 0.0
-        if np.any(floaters):
-            vec = centers[nn_idx[floaters]] - centers[floaters]
-            vnorm = np.linalg.norm(vec, axis=1, keepdims=True) + 1e-9
-            centers[floaters] += (vec / vnorm) * np.minimum(nn_gap[floaters, None], 1.8)
 
-    d1 = np.full((nz, ny, nx), 1e6, dtype=np.float32)
-    d2 = np.full((nz, ny, nx), 1e6, dtype=np.float32)
-    z_squash = 1.0 + 0.16 * min(max(float(calender_strain), 0.0), 0.45)
+def generate_flake_graphite_anode(
+    shape: tuple[int, int, int] = (64, 64, 64),
+    *,
+    porosity: float | None = None,
+    uncalendered_porosity: float | None = None,
+    binder_fraction: float | None = None,
+    binder_solid_share: float | None = None,
+    median_radius_vox: float = 3.125,
+    calender_strain: float = 0.22,
+    aspect_ratio: float = 2.8,
+    seed: int = 208,
+) -> np.ndarray:
+    """Synthesise a 3-phase calendered oblate-platelet Flake Graphite battery anode `(Nz, Ny, Nx)`.
 
-    for p_idx in range(n_part):
-        cz, cy, cx = (float(centers[p_idx, 0]), float(centers[p_idx, 1]), float(centers[p_idx, 2]))
-        rp = float(radii[p_idx])
-        pad = int(math.ceil(rp * 1.45 + 3.0))
-        z0, z1 = max(0, int(math.floor(cz)) - pad), min(nz, int(math.ceil(cz)) + pad + 1)
-        y0, y1 = max(0, int(math.floor(cy)) - pad), min(ny, int(math.ceil(cy)) + pad + 1)
-        x0, x1 = max(0, int(math.floor(cx)) - pad), min(nx, int(math.ceil(cx)) + pad + 1)
-        if z0 >= z1 or y0 >= y1 or x0 >= x1:
-            continue
-        zz, yy, xx = np.ogrid[z0:z1, y0:y1, x0:x1]
-        sdf_p = (
-            np.sqrt(((zz - cz) * z_squash) ** 2 + (yy - cy) ** 2 + (xx - cx) ** 2).astype(np.float32)
-            - np.float32(rp)
-        )
-        sub1 = d1[z0:z1, y0:y1, x0:x1]
-        sub2 = d2[z0:z1, y0:y1, x0:x1]
-        closer = sdf_p < sub1
-        second = (~closer) & (sdf_p < sub2)
-        sub2[closer] = sub1[closer]
-        sub1[closer] = sdf_p[closer]
-        sub2[second] = sdf_p[second]
-
-    # Exact quantile calibration of active phase so achieved volume fraction matches active_target
-    active_thresh = float(np.quantile(d1.ravel(), active_target))
-    vol = np.where(d1 <= active_thresh, 1, 0).astype(np.int32)
-
-    if cbd_target > 1e-4:
-        pore_mask = vol == 0
-        pore_count = int(np.count_nonzero(pore_mask))
-        if pore_count > 0:
-            # Capillary throat meniscus field: lowest in narrow necks between two active particles
-            meniscus = (d1 - active_thresh) + 0.65 * np.maximum(0.0, d2 - active_thresh)
-            near_active = (d1 - active_thresh) <= max(2.2, 0.55 * r_med)
-            cand_mask = pore_mask & near_active
-            cand_count = int(np.count_nonzero(cand_mask))
-            desired_cbd = min(cand_count, int(round(cbd_target * domain_vol)))
-            if desired_cbd > 0 and cand_count > 0:
-                q_cbd = min(1.0, float(desired_cbd) / float(cand_count))
-                cbd_thr = float(np.quantile(meniscus[cand_mask], q_cbd))
-                vol[cand_mask & (meniscus <= cbd_thr)] = 2
-
-    return np.ascontiguousarray(vol, dtype=np.int32)
+    Uses inverse-transpose normal alignment `n <- F^-T n_0 / ||F^-T n_0||` under Z-calendering
+    `z_i <- z_i * (1 - calender_strain)`, disjoint Laguerre contact flats, and patchy floc `CBD`.
+    """
+    use_uncal = uncalendered_porosity if uncalendered_porosity is not None else (0.50 if porosity is None else None)
+    use_share = binder_solid_share if binder_solid_share is not None else (0.08 if binder_fraction is None else None)
+    return _generate_calendered_granular_core(
+        shape,
+        porosity=porosity,
+        uncalendered_porosity=use_uncal,
+        calender_strain=calender_strain,
+        binder_fraction=binder_fraction,
+        binder_solid_share=use_share,
+        median_radius_vox=median_radius_vox,
+        aspect_ob=max(1.2, float(aspect_ratio)),
+        seed=seed,
+    )
 
 
 def _binarize_uploaded_volume(
@@ -449,7 +973,7 @@ def load_or_generate_microstructure(
                 "data_origin": "synthetic",
             },
         )
-        return vol, "synthetic", "int32 procedural 3D fibrous mat", arr.shape
+        return vol, "synthetic", "int32 periodic elastica 3D fibrous mat", arr.shape
 
     if kind == "gaussian_blobs":
         arr = oi.synthetic.gaussian_blobs(
@@ -487,24 +1011,67 @@ def load_or_generate_microstructure(
         return vol, "synthetic", "int32 synthetic Boolean sphere pack", arr.shape
 
     if kind == "multiphase_electrode":
-        pore_f = max(0.12, min(0.80, float(spec.porosity)))
-        rem = 1.0 - pore_f
-        binder_share = min(float(spec.binder_fraction), rem * 0.42)
-        arr = generate_calendered_cathode(
+        strain = spec.calender_strain if spec.calender_strain > 0.0 else max(0.0, float(spec.compression_strain))
+        if spec.uncalendered_porosity is not None:
+            arr = generate_calendered_cathode(
+                shape=spec.shape,
+                uncalendered_porosity=spec.uncalendered_porosity,
+                binder_fraction=float(spec.binder_fraction),
+                median_radius_vox=max(2.6, float(spec.sphere_radius_vox)),
+                calender_strain=strain,
+                seed=spec.seed,
+            )
+        else:
+            pore_f = max(0.12, min(0.80, float(spec.porosity)))
+            rem = 1.0 - pore_f
+            binder_share = min(float(spec.binder_fraction), rem * 0.42)
+            arr = generate_calendered_cathode(
+                shape=spec.shape,
+                porosity=pore_f,
+                binder_fraction=binder_share,
+                median_radius_vox=max(2.6, float(spec.sphere_radius_vox)),
+                calender_strain=strain,
+                seed=spec.seed,
+            )
+        vol = Volume.from_array(
+            np.ascontiguousarray(arr, dtype=np.int32),
+            voxel_size_um=spec.voxel_size_um,
+            label_names={0: "pore_electrolyte", 1: "active_material", 2: "carbon_binder_domain"},
+            provenance={
+                "generator": "generate_calendered_cathode",
+                "seed": spec.seed,
+                "calender_strain": strain,
+                "data_origin": "synthetic",
+            },
+        )
+        return vol, "synthetic", "int32 periodic DEM Laguerre 3-phase cathode", arr.shape
+
+    if kind == "flake_graphite_anode":
+        strain = spec.calender_strain if spec.calender_strain > 0.0 else max(0.0, float(spec.compression_strain))
+        aspect = spec.particle_aspect_ratio if spec.particle_aspect_ratio > 1.05 else 2.8
+        arr = generate_flake_graphite_anode(
             shape=spec.shape,
-            porosity=pore_f,
-            binder_fraction=binder_share,
+            porosity=None if spec.uncalendered_porosity is not None else spec.porosity,
+            uncalendered_porosity=spec.uncalendered_porosity if spec.uncalendered_porosity is not None else 0.50,
+            binder_fraction=float(spec.binder_fraction),
             median_radius_vox=max(2.6, float(spec.sphere_radius_vox)),
-            calender_strain=max(0.0, float(spec.compression_strain)),
+            calender_strain=strain,
+            aspect_ratio=aspect,
             seed=spec.seed,
         )
         vol = Volume.from_array(
             np.ascontiguousarray(arr, dtype=np.int32),
             voxel_size_um=spec.voxel_size_um,
-            label_names={0: "pore_electrolyte", 1: "active_material", 2: "carbon_binder_domain"},
-            provenance={"generator": "generate_calendered_cathode", "seed": spec.seed},
+            label_names={0: "pore_electrolyte", 1: "graphite_active", 2: "carbon_binder_domain"},
+            provenance={
+                "generator": "generate_flake_graphite_anode",
+                "seed": spec.seed,
+                "calender_strain": strain,
+                "particle_aspect_ratio": aspect,
+                "data_origin": "synthetic",
+            },
         )
-        return vol, "synthetic", "int32 calendered polydisperse 3-phase cathode", arr.shape
+        return vol, "synthetic", "int32 periodic DEM oblate-platelet 3-phase graphite anode", arr.shape
 
     if kind == "benchmark_dataset":
         ds_name = spec.dataset_name or "two_phase_cubic"
@@ -536,11 +1103,17 @@ def load_or_generate_microstructure(
             )
             base_kpa = float(chosen.get("clamping_kpa", 150.0))
             p = Path(str(chosen["resolved_path"]))
+            prov_meta = chosen.get("porousdiff_provenance") or _read_zattrs_provenance(p) or {
+                "data_origin": "porousdiff",
+                "is_generated": True,
+                "not_measured_xct": True,
+                "provenance_status": "drop_in_store",
+            }
             vol_out, orig_out, prec_out, shp_out = _load_path_microstructure(
                 p,
                 spec=spec,
                 origin="porousdiff",
-                default_precision=f"DLS I12 / PorousDiff synchrotron carbon felt ({base_kpa:.0f} kPa base)",
+                default_precision=f"Generated (PorousDiff 3D DDPM — not measured XCT, {base_kpa:.0f} kPa)",
             )
             if spec.roi_zyx is None and any(
                 cur > tgt for cur, tgt in zip(vol_out.shape, spec.shape)
@@ -562,18 +1135,18 @@ def load_or_generate_microstructure(
                             best_yx = (y_cand, x_cand)
                 cy0, cx0 = best_yx
                 vol_out = vol_out[cz0 : cz0 + sz, cy0 : cy0 + sy, cx0 : cx0 + sx]
-            if target_kpa > base_kpa + 12.0:
-                from .porousdiff_bridge import kinematic_compress_volume
-
-                extra_strain = min(
-                    0.35,
-                    max(0.0, strain_from_clamping_kpa(target_kpa) - strain_from_clamping_kpa(base_kpa)) * 0.55,
-                )
-                if extra_strain > 0.015:
-                    vol_out = kinematic_compress_volume(vol_out, extra_strain, conducting_phase=0)
-                    prec_out = f"{prec_out} + kinematic compression to {target_kpa:.0f} kPa"
+            # Never apply kinematic_compress_volume to gallery stores; propagate certified provenance verbatim.
+            vol_out = Volume(
+                np.ascontiguousarray(vol_out.data, dtype=np.int32),
+                vol_out.axes,
+                space=vol_out.space,
+                centering=vol_out.centering,
+                label_names=vol_out.label_names,
+                provenance={**(vol_out.provenance or {}), "porousdiff_provenance": prov_meta},
+            )
             return vol_out, orig_out, prec_out, shp_out
-        # No .ome.zarr gallery staged yet: run stress-conditioned CPU surrogate with honest provenance
+
+        # No .ome.zarr gallery staged yet: run stress-conditioned CPU surrogate with honest synthetic provenance
         strain = (
             spec.compression_strain
             if spec.compression_strain >= 0.0
@@ -601,12 +1174,14 @@ def load_or_generate_microstructure(
                 "compression_strain": strain,
                 "clamping_kpa": spec.clamping_kpa,
                 "data_origin": "synthetic",
+                "is_generated": True,
+                "not_measured_xct": True,
             },
         )
         return (
             vol,
             "synthetic",
-            "PorousDiff stress-conditioned CPU surrogate (stage .ome.zarr in data/porousdiff/ for trained UNet)",
+            "PorousDiff stress-conditioned CPU surrogate (stage .ome.zarr via scripts/stage_porousdiff_gallery.py)",
             arr.shape,
         )
 

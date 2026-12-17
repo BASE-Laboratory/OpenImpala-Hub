@@ -75,9 +75,9 @@ def _info_popover(text: str, *, flip: bool = False) -> html.Details:
 def _generator_options() -> list[dict]:
     gallery = list_porousdiff_gallery()
     pd_label = (
-        "DLS I12 451 kPa Carbon Felt XCT (1.30 µm/px)"
+        "PorousDiff AI (Generated — not measured XCT)"
         if gallery
-        else "PorousDiff AI · Carbon felt"
+        else "PorousDiff AI · Carbon felt (generated surrogate)"
     )
     return [
         {
@@ -87,6 +87,10 @@ def _generator_options() -> list[dict]:
         {
             "label": "Li-ion cathode (calendered NMC / LFP + binder)",
             "value": "multiphase_electrode",
+        },
+        {
+            "label": "Li-ion anode (calendered flake graphite + binder)",
+            "value": "flake_graphite_anode",
         },
         {
             "label": "Bicontinuous porous medium / ceramic cermet",

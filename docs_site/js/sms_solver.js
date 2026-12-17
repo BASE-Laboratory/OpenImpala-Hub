@@ -676,7 +676,7 @@ export function evaluateSmsMechanics3D(phase, nz, ny, nx, {
 
   const bulkModulusGpa = materialClass === "felt"
     ? 18.0
-    : (chemistryKey === "lfp_high_rate" ? 115.0 : 140.0);
+    : (materialClass === "anode" ? 32.0 : (chemistryKey === "lfp_high_rate" ? 115.0 : 140.0));
 
   const coarse = coarsenPhaseForSms(phase, nz, ny, nx, {
     maxSide: maxMechanicsSide,

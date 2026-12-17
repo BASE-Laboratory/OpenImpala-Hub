@@ -2,8 +2,8 @@ cff-version: 1.2.0
 title: "The OpenImpala Hub: Interactive Microstructure Synthesis, Tomogram Certification, Transport Simulation, and Autonomous Experiment Steering"
 message: "If you use OpenImpala-Hub in your research or teaching, please cite this software alongside OpenImpala and the foundational research below."
 type: software
-version: 0.7.2
-date-released: "2026-12-09"
+version: 0.8.0
+date-released: "2026-12-17"
 license: BSD-3-Clause
 repository-code: "https://github.com/BASE-Laboratory/OpenImpala-Hub"
 url: "https://base-laboratory.github.io/OpenImpala-Hub/"

@@ -318,7 +318,7 @@
     <aside>
       <div class="sec-heading">
         <span>Sample &amp; Physics</span>
-        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.7.2 · OpenImpala 5.4.0</span>
+        <span class="mono" style="font-size:10px;opacity:0.82;">Hub 0.8.0 · OpenImpala 5.4.0</span>
       </div>
       <div class="source-bar" id="source-bar">
         <button class="source-btn active" data-src="generate" type="button">Generate 3D</button>
@@ -333,6 +333,7 @@
           <select id="gen-kind">
             <option value="felt">Carbon felt (VRFB flow electrode)</option>
             <option value="cathode">Li-ion cathode (calendered NMC811 / LFP)</option>
+            <option value="anode">Li-ion anode (calendered flake graphite)</option>
           </select>
         </div>
 
@@ -351,19 +352,24 @@
           </div>
         </div>
 
+        <div class="field hidden" id="wrap-cal-strain">
+          <div class="field-head"><span>Calendering strain (ε_cal)</span><span class="readout" id="val-cal-strain">18% → ε = 39.0%</span></div>
+          <input type="range" id="inp-cal-strain" min="0" max="32" step="1" value="18" />
+        </div>
+
         <div class="field hidden" id="wrap-porosity">
-          <div class="field-head"><span>Porosity (calendering)</span><span class="readout" id="val-porosity">35%</span></div>
-          <input type="range" id="inp-porosity" min="20" max="58" step="1" value="35" />
+          <div class="field-head"><span>Uncalendered porosity (ε₀)</span><span class="readout" id="val-porosity">50%</span></div>
+          <input type="range" id="inp-porosity" min="44" max="56" step="1" value="50" />
         </div>
 
         <div class="field" id="wrap-feature">
           <div class="field-head"><span id="lbl-feature">Fibre diameter</span><span class="readout" id="val-feature">10.6 µm</span></div>
-          <input type="range" id="inp-feature" min="5.0" max="18.0" step="0.2" value="10.6" />
+          <input type="range" id="inp-feature" min="5.0" max="20.0" step="0.2" value="10.6" />
         </div>
 
         <div class="field hidden" id="wrap-binder">
-          <div class="field-head"><span id="lbl-binder">Binder fraction</span><span class="readout" id="val-binder">12.0%</span></div>
-          <input type="range" id="inp-binder" min="0" max="20" step="0.5" value="12" />
+          <div class="field-head"><span id="lbl-binder">Binder solid share</span><span class="readout" id="val-binder">16.0%</span></div>
+          <input type="range" id="inp-binder" min="0" max="24" step="0.5" value="16" />
         </div>
 
         <div class="field hidden" id="wrap-chem">
@@ -972,6 +978,6 @@
   </div>
 </div>
 
-<script type="module" src="./js/app.js?v=0.7.2"></script>
+<script type="module" src="./js/app.js?v=0.8.0"></script>
 </body>
 </html>

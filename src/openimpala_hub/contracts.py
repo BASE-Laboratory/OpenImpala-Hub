@@ -18,6 +18,7 @@ SourceKind = Literal[
     "gaussian_blobs",
     "overlapping_spheres",
     "multiphase_electrode",
+    "flake_graphite_anode",
     "open_cube",
     "benchmark_dataset",
     "porousdiff_gallery",
@@ -57,6 +58,9 @@ class MicrostructureSpec:
     voxel_size_um: tuple[float, float, float] | None = (1.30, 1.30, 1.30)
     seed: int = 42
     porosity: float = 0.74
+    uncalendered_porosity: float | None = None
+    calender_strain: float = 0.0
+    particle_aspect_ratio: float = 1.0
     compression_strain: float = 0.18
     clamping_kpa: float = 150.0
     anisotropy_zyx: tuple[float, float, float] = (0.45, 1.8, 1.8)
@@ -90,6 +94,22 @@ class MicrostructureSpec:
                 raise ValueError(f"voxel_size_um must be strictly positive, got {vz}.")
             object.__setattr__(self, "voxel_size_um", vz)
         object.__setattr__(self, "anisotropy_zyx", _normalize_3f(self.anisotropy_zyx))
+        object.__setattr__(
+            self,
+            "calender_strain",
+            min(max(float(self.calender_strain), 0.0), 0.42),
+        )
+        if self.uncalendered_porosity is not None:
+            object.__setattr__(
+                self,
+                "uncalendered_porosity",
+                min(max(float(self.uncalendered_porosity), 0.25), 0.78),
+            )
+        object.__setattr__(
+            self,
+            "particle_aspect_ratio",
+            min(max(float(self.particle_aspect_ratio), 1.0), 5.0),
+        )
         object.__setattr__(
             self,
             "virtual_compression_strain",
