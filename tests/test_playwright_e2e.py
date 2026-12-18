@@ -209,7 +209,7 @@ def test_static_github_pages_ome_zarr_http_chunk_streaming(tmp_path: Path) -> No
             )
             assert page.evaluate("fetch('./favicon.ico').then(r => r.status)") == 200
             assert page.locator(".hub-brand").get_attribute("href") == "https://beamline.science/"
-            assert "Hub 0.7.2 · OpenImpala 5.4.0" in page.locator("aside").inner_text()
+            assert "Hub 0.8.0 · OpenImpala 5.4.0" in page.locator("aside").inner_text()
             # Strict lazy 3D tab gate (MSc Ch. 8.3): zero 3D renders on Explore boot!
             assert page.evaluate("window.__oiState.render3dCalls") == 0
 

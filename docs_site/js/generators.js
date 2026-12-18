@@ -1,16 +1,18 @@
 /**
- * Physics-based 3D microstructure synthesis (`Uint8Array` phase volumes + exact `Float32Array` signed distance fields).
+ * Physics-based 3D microstructure synthesis (`Uint8Array` phase volumes + `Float32Array` signed distance fields
+ * + companion 8-bit `Uint8Array` pseudo-XCT forward attenuation volumes).
  *
- * Designed for synchrotron/SEM realism at interactive browser grid scales (`64³–96³`):
- * 1. `generateCarbonFelt3D`: Entangled curved 3D quadratic-Bézier PAN carbon fibres (`~40–90` slender
- *    curved fibres across a `~170–210 µm` field of view) with solid-mass-conserving Z compression
- *    calibrated to the Diamond Light Source Beamline I12 `451 kPa` scan (`ε = 62.1%, τ_Z ≈ 1.54`).
- * 2. `generateCalenderedCathode3D`: Dense contact-jammed polydisperse polycrystalline secondary particles
- *    (`~90–150` NMC/LFP particles with primary-grain surface texture + interstitial fines) and throat-condensed
- *    polymer/carbon binder (`phase = 2`).
- * 3. `buildSmoothSdfFromPhase`: Sub-voxel signed distance field reconstruction for segmented XCT / `.npy` volumes
- *    so 2D slices and 3D ray-casts render smooth physical interfaces instead of blocky staircase pixels.
+ * Shared deterministic specification with `src/openimpala_hub/engine/generators.py` (`Mulberry32` + Box-Muller PRNG):
+ * 1. `generateCarbonFelt3D`: Periodic continuous elastica-draped PAN carbon fibres + needle-punched Z-ties
+ *    with 3-pass post-pruning solid mass conservation calibrated to the Diamond Light Source Beamline I12 `451 kPa` scan.
+ * 2. `generateCalenderedCathode3D`: Periodic cell-list DEM packing with true Z-calendering (`z_i <- z_i * (1 - strain)`),
+ *    disjoint Laguerre power-diagram flat contact facets, and 2-pass post-pruning mass-conserving active solid + patchy floc CBD.
+ * 3. `generateFlakeGraphiteAnode3D`: Oblate platelet periodic DEM packing with inverse-transpose calendering normal
+ *    alignment (`n <- F^-T n_0 / ||F^-T n_0||`), disjoint Laguerre contact flats, and patchy floc CBD.
+ * 4. `buildSmoothSdfFromPhase`: Sub-voxel signed distance field reconstruction for segmented XCT / `.npy` volumes.
  */
+
+const _nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 export function makeRng(seed = 42) {
   let a = (seed >>> 0) || 1;
@@ -38,6 +40,10 @@ export function makeRng(seed = 42) {
   return { unif, randn };
 }
 
+function pbcDelta(d, L) {
+  return d - L * Math.round(d / L);
+}
+
 /**
  * Non-linear through-plane compressive engineering strain `eps_z(P)` for virgin PAN carbon felt,
  * calibrated to match DLS I12 `451 kPa` porosity (`62.1%`) from `89.2%` uncompressed felt.
@@ -48,9 +54,8 @@ export function strainFromClampingKpa(clampingKpa) {
 }
 
 /**
- * Choose a balanced default voxel spacing so a `64³` box spans `~11–12` feature diameters
- * (`~118 µm` for `10.6 µm` felt, `~106 µm` for `10.0 µm` cathode — capturing `45–110` fibres/particles
- * instead of 3 giant blocks) while keeping `~5.7–6.1` finite-volume cells across each feature diameter.
+ * Choose a balanced default voxel spacing so a `64³` box spans `~10–12` feature diameters
+ * while keeping `~5.7–6.2` finite-volume cells across each feature diameter.
  */
 export function autoVoxelSizeUm(genKind, featureUm) {
   const d = Math.max(2.0, Number(featureUm) || 10.0);
@@ -59,6 +64,9 @@ export function autoVoxelSizeUm(genKind, featureUm) {
   }
   if (genKind === "cathode") {
     return Number((d / 6.06).toFixed(2)); // 10.0 um -> 1.65 um/px (~106 um box at 64^3)
+  }
+  if (genKind === "anode") {
+    return Number((d / 6.25).toFixed(2)); // 12.5 um -> 2.00 um/px (~128 um box at 64^3)
   }
   return 1.0;
 }
@@ -74,7 +82,7 @@ function approximateQuantileFloat32(arr, mask, q) {
     count++;
   }
   if (count === 0 || vmax <= vmin + 1e-12) return vmin;
-  const bins = 2048;
+  const bins = 4096;
   const hist = new Uint32Array(bins);
   const scale = (bins - 1) / (vmax - vmin);
   for (let i = 0; i < n; i++) {
@@ -93,6 +101,145 @@ function approximateQuantileFloat32(arr, mask, q) {
     }
   }
   return vmax;
+}
+
+function fastQuantileCountFloat32(arr, count, q) {
+  if (count <= 0) return 0.0;
+  let vmin = 1e30, vmax = -1e30;
+  for (let i = 0; i < count; i++) {
+    const v = arr[i];
+    if (v < vmin) vmin = v;
+    if (v > vmax) vmax = v;
+  }
+  if (vmax <= vmin + 1e-12) return vmin;
+  const bins = 4096;
+  const hist = new Uint32Array(bins);
+  const scale = (bins - 1) / (vmax - vmin);
+  for (let i = 0; i < count; i++) {
+    const b = Math.max(0, Math.min(bins - 1, ((arr[i] - vmin) * scale) | 0));
+    hist[b]++;
+  }
+  const target = Math.max(0, Math.min(count - 1, Math.floor(q * count)));
+  let acc = 0;
+  for (let b = 0; b < bins; b++) {
+    acc += hist[b];
+    if (acc > target) {
+      const frac = hist[b] > 0 ? (target - (acc - hist[b])) / hist[b] : 0.5;
+      return vmin + (b + frac) / scale;
+    }
+  }
+  return vmax;
+}
+
+/**
+ * Find the largest periodic 6-connected component of `targetVal` in `phase`.
+ */
+function largestPeriodic6Component(phase, nz, ny, nx, targetVal, compId, queue) {
+  const nTot = nz * ny * nx;
+  const xy = ny * nx;
+  compId.fill(0);
+  let cid = 0, bestRoot = -1, bestSize = 0;
+  for (let i = 0; i < nTot; i++) {
+    if (phase[i] !== targetVal || compId[i] !== 0) continue;
+    cid++;
+    let head = 0, tail = 0;
+    queue[tail++] = i;
+    compId[i] = cid;
+    while (head < tail) {
+      const u = queue[head++];
+      const z = (u / xy) | 0, rem = u - z * xy, y = (rem / nx) | 0, x = rem - y * nx;
+      const v0 = ((z + 1) % nz) * xy + y * nx + x;
+      const v1 = ((z + nz - 1) % nz) * xy + y * nx + x;
+      const v2 = z * xy + ((y + 1) % ny) * nx + x;
+      const v3 = z * xy + ((y + ny - 1) % ny) * nx + x;
+      const v4 = z * xy + y * nx + ((x + 1) % nx);
+      const v5 = z * xy + y * nx + ((x + nx - 1) % nx);
+      if (phase[v0] === targetVal && compId[v0] === 0) { compId[v0] = cid; queue[tail++] = v0; }
+      if (phase[v1] === targetVal && compId[v1] === 0) { compId[v1] = cid; queue[tail++] = v1; }
+      if (phase[v2] === targetVal && compId[v2] === 0) { compId[v2] = cid; queue[tail++] = v2; }
+      if (phase[v3] === targetVal && compId[v3] === 0) { compId[v3] = cid; queue[tail++] = v3; }
+      if (phase[v4] === targetVal && compId[v4] === 0) { compId[v4] = cid; queue[tail++] = v4; }
+      if (phase[v5] === targetVal && compId[v5] === 0) { compId[v5] = cid; queue[tail++] = v5; }
+    }
+    if (tail > bestSize) { bestSize = tail; bestRoot = cid; }
+  }
+  return { bestRoot, bestSize };
+}
+
+/**
+ * Retain only `phase === 2` voxels reachable via periodic 6-connected paths from `phase === 1`.
+ */
+function pruneUnattachedPhase2Periodic(phase, nz, ny, nx, visited, queue) {
+  const nTot = nz * ny * nx;
+  const xy = ny * nx;
+  visited.fill(0);
+  let head = 0, tail = 0;
+  for (let i = 0; i < nTot; i++) {
+    if (phase[i] === 1) {
+      visited[i] = 1;
+      queue[tail++] = i;
+    }
+  }
+  while (head < tail) {
+    const u = queue[head++];
+    const z = (u / xy) | 0, rem = u - z * xy, y = (rem / nx) | 0, x = rem - y * nx;
+    const v0 = ((z + 1) % nz) * xy + y * nx + x;
+    const v1 = ((z + nz - 1) % nz) * xy + y * nx + x;
+    const v2 = z * xy + ((y + 1) % ny) * nx + x;
+    const v3 = z * xy + ((y + ny - 1) % ny) * nx + x;
+    const v4 = z * xy + y * nx + ((x + 1) % nx);
+    const v5 = z * xy + y * nx + ((x + nx - 1) % nx);
+    if (phase[v0] === 2 && !visited[v0]) { visited[v0] = 1; queue[tail++] = v0; }
+    if (phase[v1] === 2 && !visited[v1]) { visited[v1] = 1; queue[tail++] = v1; }
+    if (phase[v2] === 2 && !visited[v2]) { visited[v2] = 1; queue[tail++] = v2; }
+    if (phase[v3] === 2 && !visited[v3]) { visited[v3] = 1; queue[tail++] = v3; }
+    if (phase[v4] === 2 && !visited[v4]) { visited[v4] = 1; queue[tail++] = v4; }
+    if (phase[v5] === 2 && !visited[v5]) { visited[v5] = 1; queue[tail++] = v5; }
+  }
+  let kept = 0, pruned = 0;
+  for (let i = 0; i < nTot; i++) {
+    if (phase[i] === 2) {
+      if (visited[i]) kept++;
+      else { phase[i] = 0; pruned++; }
+    }
+  }
+  return { kept, pruned };
+}
+
+/**
+ * Forward pseudo-XCT 8-bit greyscale synthesis (`Beer-Lambert` phase attenuation + subtle Fresnel edge contrast + photon noise).
+ */
+export function synthesizePseudoXctGreyscale3D(phase, sdf, nz, ny, nx, seed = 42) {
+  const { randn } = makeRng((seed >>> 0) ^ 0x9e3779b9);
+  const nTot = nz * ny * nx;
+  const raw = new Uint8Array(nTot);
+  const xy = ny * nx;
+  for (let z = 0; z < nz; z++) {
+    const zm = ((z + nz - 1) % nz) * xy, z0 = z * xy, zp = ((z + 1) % nz) * xy;
+    for (let y = 0; y < ny; y++) {
+      const ym = ((y + ny - 1) % ny) * nx, y0 = y * nx, yp = ((y + 1) % ny) * nx;
+      for (let x = 0; x < nx; x++) {
+        const xm = (x + nx - 1) % nx, xp = (x + 1) % nx;
+        const idx = z0 + y0 + x;
+        const p = phase[idx];
+        let mu = p === 1 ? 194.0 : (p === 2 ? 116.0 : 38.0);
+        if (sdf) {
+          const s = sdf[idx];
+          if (Math.abs(s) < 1.8) {
+            const lap = (
+              sdf[z0 + y0 + xm] + sdf[z0 + y0 + xp] +
+              sdf[z0 + ym + x] + sdf[z0 + yp + x] +
+              sdf[zm + y0 + x] + sdf[zp + y0 + x] - 6.0 * s
+            );
+            mu += -9.0 * lap;
+          }
+        }
+        const val = Math.round(mu + 5.2 * randn());
+        raw[idx] = val < 0 ? 0 : (val > 255 ? 255 : val);
+      }
+    }
+  }
+  return raw;
 }
 
 /**
@@ -136,342 +283,811 @@ export function buildSmoothSdfFromPhase(phase, nz, ny, nx) {
   return src;
 }
 
+/**
+ * Periodic continuous elastica-draped PAN carbon felt with 3-pass post-pruning mass conservation.
+ */
 export function generateCarbonFelt3D({
   nz = 64,
   ny = 64,
   nx = 64,
   basePorosity = 0.892,
   clampingKpa = 195.0,
+  compressionStrain = null,
   fiberDiamUm = 10.6,
   voxUm = 1.85,
   inPlaneBias = 0.23,
   binderFrac = 0.0,
+  wantPseudoXct = true,
   seed = 42
 } = {}) {
+  const tStart = _nowMs();
   const { unif, randn } = makeRng(seed);
-  const epsZ = Math.min(0.76, Math.max(0.0, strainFromClampingKpa(clampingKpa)));
+  const epsZ = compressionStrain !== null && compressionStrain !== undefined
+    ? Math.min(0.76, Math.max(0.0, Number(compressionStrain)))
+    : Math.min(0.76, Math.max(0.0, strainFromClampingKpa(clampingKpa)));
   const rFib = Math.max(1.25, (fiberDiamUm * 0.5) / Math.max(0.25, voxUm));
 
-  // Conserve solid carbon fibre volume under Z compression: (1 - eps) = (1 - eps_0) / (1 - eps_z)
-  const baseSolid = Math.min(0.40, Math.max(0.06, 1.0 - basePorosity));
-  const compaction = 1.0 / Math.max(0.22, 1.0 - epsZ);
-  const targetBackbone = Math.min(0.76, baseSolid * compaction);
-
+  // Conserve solid carbon fibre mass under Z compression: (1 - eps) = (1 - eps_0) / (1 - eps_z)
   const nTot = nz * ny * nx;
-  const maxSpan = Math.max(nz, ny, nx);
-  const meanLen = 1.42 * Math.max(ny, nx);
-  const singleVol = Math.PI * rFib * rFib * meanLen;
-  const nFibers = Math.min(340, Math.max(24, Math.round((1.56 * targetBackbone * nTot) / singleVol)));
+  const baseSolid = Math.min(0.45, Math.max(0.05, 1.0 - basePorosity));
+  const compaction = 1.0 / Math.max(0.22, 1.0 - epsZ);
+  const targetSolidFrac = Math.min(0.76, baseSolid * compaction);
+  const targetSolidVox = Math.round(targetSolidFrac * nTot);
 
-  const nzRef = nz * compaction;
-  const zScale = 1.0 / compaction;
-  const d1 = new Float32Array(nTot);
-  const d2 = new Float32Array(nTot);
-  d1.fill(32.0);
-  d2.fill(32.0);
+  const Lx = nx, Ly = ny, Lz = nz;
+  const Lz0 = Lz * compaction;
+  const chords = [[1, 0], [0, 1], [1, 1], [1, -1]];
+  const lenFactor = Math.max(0.84, 1.03 - 0.50 * targetSolidFrac);
+  const targetLenTot = ((targetSolidFrac * Lx * Ly * Lz) / (Math.PI * rFib * rFib)) * lenFactor;
+  const M = 18;
+  const fRad = [];
+  const fWrap = [];
+  const nodePos = [];
+  let accLen = 0.0;
+  let fCount = 0;
+  const zAmpScale = Math.max(0.6, Math.min(1.6, inPlaneBias / 0.23));
 
-  // Slight network flattening under load while individual PAN fibres remain nearly circular
-  const zSquash = 1.0 + 0.045 * epsZ;
-  const xyInv = 1.0 / zSquash;
-
-  for (let i = 0; i < nFibers; i++) {
-    const rLoc = rFib * Math.min(1.28, Math.max(0.80, Math.exp(randn() * 0.10)));
-    const isTie = (i % 9 === 0);
-    const cy = (isTie ? (0.14 + 0.72 * unif()) : (-0.12 + 1.24 * unif())) * ny;
-    const cx = (isTie ? (0.14 + 0.72 * unif()) : (-0.12 + 1.24 * unif())) * nx;
-    const cz = isTie ? (0.36 + 0.28 * unif()) * nz : unif() * nzRef * zScale;
-    if (cz < -rLoc - 1.5 || cz > nz + rLoc + 1.5) continue;
-
-    const phi = unif() * Math.PI;
-    // Needle-punched Z-tie fibres (~11%) guarantee through-plane solid bridging; main web has realistic carded tilt
-    const tilt = isTie
-      ? (0.58 + 0.18 * Math.abs(randn())) * (i % 18 === 0 ? 1 : -1) * (1.0 - 0.16 * epsZ)
-      : randn() * inPlaneBias * 0.78 * (1.0 - 0.56 * epsZ);
-
-    const ux = Math.cos(tilt) * Math.cos(phi);
-    const uy = Math.cos(tilt) * Math.sin(phi);
-    const uz = Math.sin(tilt);
-    const nxPerp = -Math.sin(phi);
-    const nyPerp = Math.cos(phi);
-
-    // Smooth single-arch C^inf curvature (natural sweeping non-woven PAN fibre arcs, zero sinusoidal wiggles)
-    const bowXY = (unif() - 0.5) * (isTie ? 0.12 : 0.22) * maxSpan;
-    const bowZ = (unif() - 0.5) * 0.06 * maxSpan * (1.0 - 0.52 * epsZ);
-
-    const halfLen = (isTie ? 1.34 : 0.88) * maxSpan;
-    const p0z = cz - halfLen * uz, p0y = cy - halfLen * uy, p0x = cx - halfLen * ux;
-    const p1z = cz + halfLen * uz, p1y = cy + halfLen * uy, p1x = cx + halfLen * ux;
-    const vz = p1z - p0z, vy = p1y - p0y, vx = p1x - p0x;
-    const segLen2 = Math.max(1e-9, vz * vz + vy * vy + vx * vx);
-
-    const pad = Math.ceil(rLoc * 1.28 + Math.abs(bowXY) + Math.abs(bowZ) + 2.8);
-    const z0 = Math.max(0, Math.floor(Math.min(p0z, p1z)) - pad);
-    const z1 = Math.min(nz - 1, Math.ceil(Math.max(p0z, p1z)) + pad);
-    const y0 = Math.max(0, Math.floor(Math.min(p0y, p1y)) - pad);
-    const y1 = Math.min(ny - 1, Math.ceil(Math.max(p0y, p1y)) + pad);
-    const x0 = Math.max(0, Math.floor(Math.min(p0x, p1x)) - pad);
-    const x1 = Math.min(nx - 1, Math.ceil(Math.max(p0x, p1x)) + pad);
-
-    for (let z = z0; z <= z1; z++) {
-      const dz = z - p0z;
-      const zOff = z * ny * nx;
-      for (let y = y0; y <= y1; y++) {
-        const dy = y - p0y;
-        const yOff = zOff + y * nx;
-        const baseDot = dz * vz + dy * vy;
-        for (let x = x0; x <= x1; x++) {
-          const dx = x - p0x;
-          let t = (baseDot + dx * vx) / segLen2;
-          if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
-          const arch = 4.0 * t * (1.0 - t);
-          const rz = (dz - (t * vz + arch * bowZ)) * zSquash;
-          const ry = (dy - (t * vy + arch * bowXY * nyPerp)) * xyInv;
-          const rx = (dx - (t * vx + arch * bowXY * nxPerp)) * xyInv;
-          const sdf = Math.sqrt(rz * rz + ry * ry + rx * rx) - rLoc;
-          const idx = yOff + x;
-          if (sdf < d1[idx]) {
-            d2[idx] = d1[idx];
-            d1[idx] = sdf;
-          } else if (sdf < d2[idx]) {
-            d2[idx] = sdf;
-          }
-        }
-      }
+  while (accLen < targetLenTot && fCount < 320) {
+    const isTie = (fCount === 0 || fCount === 2 || (fCount % 6 === 0));
+    let mx = 0, my = 0, mz = 0;
+    if (isTie) {
+      mz = 1;
+    } else {
+      const ch = chords[Math.floor(unif() * chords.length)];
+      mx = ch[0]; my = ch[1];
     }
+    const rLoc = rFib * Math.min(1.40, Math.max(0.82, Math.exp(0.04 + randn() * 0.15)));
+    const x0 = isTie ? (0.18 + 0.64 * unif()) * Lx : unif() * Lx;
+    const y0 = isTie ? (0.18 + 0.64 * unif()) * Ly : unif() * Ly;
+    const z0 = isTie ? 0.0 : unif() * Lz0;
+    const hxy = Math.hypot(mx, my) || 1.0;
+    const ampXY = (isTie ? 0.9 : 2.2) * rFib * randn();
+    const ampZ = isTie ? 0.0 : (1.5 * zAmpScale * rFib * randn());
+    const ph1 = unif() * Math.PI * 2.0, ph2 = unif() * Math.PI * 2.0;
+    const wz = mz * Lz, wy = my * Ly, wx = mx * Lx;
+    fRad.push(rLoc);
+    fWrap.push(wz, wy, wx);
+    for (let k = 0; k < M; k++) {
+      const t = k / M;
+      const s1 = Math.sin(2.0 * Math.PI * t + ph1);
+      const s2 = Math.sin(2.0 * Math.PI * t + ph2);
+      const pz = isTie ? (t * Lz) : ((z0 + ampZ * s2) * (1.0 - epsZ));
+      const py = isTie ? (y0 + ampXY * Math.sin(2.0 * Math.PI * t + ph2)) : (y0 + t * wy + (mx / hxy) * ampXY * s1);
+      const px = isTie ? (x0 + ampXY * s1) : (x0 + t * wx - (my / hxy) * ampXY * s1);
+      nodePos.push(pz, py, px);
+    }
+    accLen += Math.hypot(wx, wy, wz) * ((rLoc / rFib) ** 2);
+    fCount++;
   }
 
-  const fibThresh = approximateQuantileFloat32(d1, null, targetBackbone);
-  const phase = new Uint8Array(nTot);
-  const sdfOut = new Float32Array(nTot);
-  for (let i = 0; i < nTot; i++) {
-    const s = d1[i] - fibThresh;
-    sdfOut[i] = s;
-    if (s <= 0.0) phase[i] = 1;
-  }
+  // Periodic cell-list centerline contact repulsion + closed-chord Euler-Bernoulli bending drape
+  const nNodes = fCount * M;
+  const P = new Float64Array(nodePos);
+  const disp = new Float64Array(nNodes * 3);
+  const rSearch = Math.max(2.5, 2.35 * rFib);
+  const gz = Math.max(1, Math.floor(Lz / rSearch));
+  const gy = Math.max(1, Math.floor(Ly / rSearch));
+  const gx = Math.max(1, Math.floor(Lx / rSearch));
+  const head = new Int32Array(gz * gy * gx);
+  const next = new Int32Array(nNodes);
 
-  const coatTarget = Math.min(0.18, Math.max(0.0, binderFrac));
-  if (coatTarget > 1e-4) {
-    const shellMask = new Uint8Array(nTot);
-    const neckField = new Float32Array(nTot);
-    let shellCount = 0;
-    const maxShellDist = Math.max(1.8, 0.85 * rFib);
-    for (let z = 0; z < nz; z++) {
-      for (let y = 0; y < ny; y++) {
-        for (let x = 0; x < nx; x++) {
-          const idx = z * ny * nx + y * nx + x;
-          if (phase[idx] !== 0) continue;
-          const s1 = sdfOut[idx];
-          if (s1 > maxShellDist) continue;
-          let touchesFibre = false;
-          for (let dz = -1; dz <= 1 && !touchesFibre; dz++) {
-            const zz = z + dz; if (zz < 0 || zz >= nz) continue;
-            for (let dy = -1; dy <= 1 && !touchesFibre; dy++) {
-              const yy = y + dy; if (yy < 0 || yy >= ny) continue;
-              for (let dx = -1; dx <= 1; dx++) {
-                const xx = x + dx; if (xx < 0 || xx >= nx) continue;
-                if (phase[zz * ny * nx + yy * nx + xx] === 1) { touchesFibre = true; break; }
+  for (let it = 0; it < 14; it++) {
+    head.fill(-1);
+    for (let u = 0; u < nNodes; u++) {
+      const pz = ((P[3 * u] % Lz) + Lz) % Lz;
+      const py = ((P[3 * u + 1] % Ly) + Ly) % Ly;
+      const px = ((P[3 * u + 2] % Lx) + Lx) % Lx;
+      const iz = Math.min(gz - 1, ((pz / Lz) * gz) | 0);
+      const iy = Math.min(gy - 1, ((py / Ly) * gy) | 0);
+      const ix = Math.min(gx - 1, ((px / Lx) * gx) | 0);
+      const c = (iz * gy + iy) * gx + ix;
+      next[u] = head[c];
+      head[c] = u;
+    }
+    disp.fill(0);
+    for (let iz = 0; iz < gz; iz++) {
+      for (let iy = 0; iy < gy; iy++) {
+        for (let ix = 0; ix < gx; ix++) {
+          const cA = (iz * gy + iy) * gx + ix;
+          for (let dzc = -1; dzc <= 1; dzc++) {
+            if (gz === 1 && dzc !== 0) continue;
+            if (gz === 2 && dzc === -1) continue;
+            const jz = (iz + dzc + gz) % gz;
+            for (let dyc = -1; dyc <= 1; dyc++) {
+              if (gy === 1 && dyc !== 0) continue;
+              if (gy === 2 && dyc === -1) continue;
+              const jy = (iy + dyc + gy) % gy;
+              for (let dxc = -1; dxc <= 1; dxc++) {
+                if (gx === 1 && dxc !== 0) continue;
+                if (gx === 2 && dxc === -1) continue;
+                const jx = (ix + dxc + gx) % gx;
+                const cB = (jz * gy + jy) * gx + jx;
+                if (cB < cA) continue;
+                for (let u = head[cA]; u !== -1; u = next[u]) {
+                  const fu = (u / M) | 0;
+                  for (let v = (cA === cB ? next[u] : head[cB]); v !== -1; v = next[v]) {
+                    const fv = (v / M) | 0;
+                    if (fu === fv) continue;
+                    const dz = pbcDelta(P[3 * u] - P[3 * v], Lz);
+                    const dy = pbcDelta(P[3 * u + 1] - P[3 * v + 1], Ly);
+                    const dx = pbcDelta(P[3 * u + 2] - P[3 * v + 2], Lx);
+                    const dist = Math.hypot(dz, dy, dx) + 1e-9;
+                    const minDist = (0.82 - 0.14 * epsZ) * (fRad[fu] + fRad[fv]);
+                    if (dist < minDist) {
+                      const push = (0.32 * (minDist - dist)) / dist;
+                      disp[3 * u] += dz * push; disp[3 * u + 1] += dy * push; disp[3 * u + 2] += dx * push;
+                      disp[3 * v] -= dz * push; disp[3 * v + 1] -= dy * push; disp[3 * v + 2] -= dx * push;
+                    }
+                  }
+                }
               }
             }
           }
-          if (!touchesFibre) continue;
-          shellMask[idx] = 1;
-          const s2 = Math.min(4.5 * rFib, Math.max(0.0, d2[idx] - fibThresh));
-          neckField[idx] = s1 + 0.58 * s2;
-          shellCount++;
         }
       }
     }
-  const desired = Math.min(shellCount, Math.round(coatTarget * nTot));
-    if (desired > 0 && shellCount > 0) {
+    for (let u = 0; u < nNodes; u++) {
+      P[3 * u] += Math.max(-1.1, Math.min(1.1, disp[3 * u]));
+      P[3 * u + 1] += Math.max(-1.1, Math.min(1.1, disp[3 * u + 1]));
+      P[3 * u + 2] += Math.max(-1.1, Math.min(1.1, disp[3 * u + 2]));
+    }
+    for (let f = 0; f < fCount; f++) {
+      const wz = fWrap[3 * f], wy = fWrap[3 * f + 1], wx = fWrap[3 * f + 2];
+      const base = f * M;
+      const orig = P.slice(3 * base, 3 * (base + M));
+      for (let k = 0; k < M; k++) {
+        const km = k === 0 ? M - 1 : k - 1;
+        const kp = k === M - 1 ? 0 : k + 1;
+        const pzm = orig[3 * km] - (k === 0 ? wz : 0);
+        const pym = orig[3 * km + 1] - (k === 0 ? wy : 0);
+        const pxm = orig[3 * km + 2] - (k === 0 ? wx : 0);
+        const pzp = orig[3 * kp] + (k === M - 1 ? wz : 0);
+        const pyp = orig[3 * kp + 1] + (k === M - 1 ? wy : 0);
+        const pxp = orig[3 * kp + 2] + (k === M - 1 ? wx : 0);
+        const u = base + k;
+        P[3 * u] = orig[3 * k] + 0.22 * (pzm - 2.0 * orig[3 * k] + pzp);
+        P[3 * u + 1] = orig[3 * k + 1] + 0.22 * (pym - 2.0 * orig[3 * k + 1] + pyp);
+        P[3 * u + 2] = orig[3 * k + 2] + 0.22 * (pxm - 2.0 * orig[3 * k + 2] + pxp);
+      }
+    }
+  }
+
+  // Seat any un-contacted fibre onto the Z-tie-anchored network so 0 fibres float in mid-air
+  const fConn = new Uint8Array(fCount);
+  for (let f = 0; f < fCount; f++) if (fWrap[3 * f] !== 0) fConn[f] = 1;
+  if (!fConn.some((v) => v === 1) && fCount > 0) fConn[0] = 1;
+  for (let sweep = 0; sweep < fCount; sweep++) {
+    let anyNew = false;
+    for (let f = 0; f < fCount; f++) {
+      if (fConn[f]) continue;
+      for (let g = 0; g < fCount && !fConn[f]; g++) {
+        if (!fConn[g]) continue;
+        const touchLim = 0.72 * (fRad[f] + fRad[g]);
+        for (let kf = 0; kf < M && !fConn[f]; kf++) {
+          const uf = f * M + kf;
+          for (let kg = 0; kg < M; kg++) {
+            const ug = g * M + kg;
+            const d = Math.hypot(
+              pbcDelta(P[3 * uf] - P[3 * ug], Lz),
+              pbcDelta(P[3 * uf + 1] - P[3 * ug + 1], Ly),
+              pbcDelta(P[3 * uf + 2] - P[3 * ug + 2], Lx)
+            );
+            if (d <= touchLim) { fConn[f] = 1; anyNew = true; break; }
+          }
+        }
+      }
+    }
+    if (!anyNew) {
+      let orphan = -1;
+      for (let f = 0; f < fCount; f++) if (!fConn[f]) { orphan = f; break; }
+      if (orphan < 0) break;
+      let bestGap = 1e9, bestDz = 0, bestDy = 0, bestDx = 0, bestDist = 1.0;
+      for (let g = 0; g < fCount; g++) {
+        if (!fConn[g]) continue;
+        const rSum = 0.68 * (fRad[orphan] + fRad[g]);
+        for (let kf = 0; kf < M; kf++) {
+          const uf = orphan * M + kf;
+          for (let kg = 0; kg < M; kg++) {
+            const ug = g * M + kg;
+            const dz = pbcDelta(P[3 * ug] - P[3 * uf], Lz);
+            const dy = pbcDelta(P[3 * ug + 1] - P[3 * uf + 1], Ly);
+            const dx = pbcDelta(P[3 * ug + 2] - P[3 * uf + 2], Lx);
+            const dist = Math.hypot(dz, dy, dx) + 1e-9;
+            if (dist - rSum < bestGap) {
+              bestGap = dist - rSum; bestDz = dz; bestDy = dy; bestDx = dx; bestDist = dist;
+            }
+          }
+        }
+      }
+      if (bestGap > 0) {
+        const s = bestGap / bestDist;
+        for (let kf = 0; kf < M; kf++) {
+          const uf = orphan * M + kf;
+          P[3 * uf] += bestDz * s; P[3 * uf + 1] += bestDy * s; P[3 * uf + 2] += bestDx * s;
+        }
+      }
+      fConn[orphan] = 1;
+    }
+  }
+
+  // Periodic capsule rasterisation into normalized radial field rho = d_centerline / r_loc
+  const rho1 = new Float32Array(nTot);
+  const rho2 = new Float32Array(nTot);
+  rho1.fill(32.0);
+  rho2.fill(32.0);
+  const zSquash = 1.0 + 0.04 * epsZ;
+  const xyInv = 1.0 / zSquash;
+
+  for (let f = 0; f < fCount; f++) {
+    const rLoc = fRad[f], invR = 1.0 / rLoc;
+    const wz = fWrap[3 * f], wy = fWrap[3 * f + 1], wx = fWrap[3 * f + 2];
+    const pad = Math.ceil(rLoc * 1.65 + 2.2);
+    const base = f * M;
+    for (let k = 0; k < M; k++) {
+      const kp = k === M - 1 ? 0 : k + 1;
+      const az = P[3 * (base + k)], ay = P[3 * (base + k) + 1], ax = P[3 * (base + k) + 2];
+      const bz = P[3 * (base + kp)] + (k === M - 1 ? wz : 0);
+      const by = P[3 * (base + kp) + 1] + (k === M - 1 ? wy : 0);
+      const bx = P[3 * (base + kp) + 2] + (k === M - 1 ? wx : 0);
+      const abz = bz - az, aby = by - ay, abx = bx - ax;
+      const ab2 = abz * abz + aby * aby + abx * abx + 1e-12;
+      const mz = Math.round(0.5 * (az + bz)), my = Math.round(0.5 * (ay + by)), mx = Math.round(0.5 * (ax + bx));
+      const rz = Math.ceil(0.5 * Math.abs(abz) + pad);
+      const ry = Math.ceil(0.5 * Math.abs(aby) + pad);
+      const rx = Math.ceil(0.5 * Math.abs(abx) + pad);
+      for (let oz = -rz; oz <= rz; oz++) {
+        const z = ((mz + oz) % nz + nz) % nz;
+        const qz = (mz + oz + 0.5) - az;
+        const zOff = z * ny * nx;
+        for (let oy = -ry; oy <= ry; oy++) {
+          const y = ((my + oy) % ny + ny) % ny;
+          const qy = (my + oy + 0.5) - ay;
+          const yOff = zOff + y * nx;
+          const dotZY = qz * abz + qy * aby;
+          for (let ox = -rx; ox <= rx; ox++) {
+            const x = ((mx + ox) % nx + nx) % nx;
+            const qx = (mx + ox + 0.5) - ax;
+            let t = (dotZY + qx * abx) / ab2;
+            if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
+            const dz = (qz - t * abz) * zSquash;
+            const dy = (qy - t * aby) * xyInv;
+            const dx = (qx - t * abx) * xyInv;
+            const rn = Math.hypot(dz, dy, dx) * invR;
+            const idx = yOff + x;
+            if (rn < rho1[idx]) {
+              rho2[idx] = rho1[idx];
+              rho1[idx] = rn;
+            } else if (rn < rho2[idx]) {
+              rho2[idx] = rn;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const phase = new Uint8Array(nTot);
+  const compId = new Int32Array(nTot);
+  const queue = new Int32Array(nTot);
+  let lambda = fastQuantileCountFloat32(rho1, nTot, targetSolidFrac);
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < nTot; i++) phase[i] = rho1[i] <= lambda ? 1 : 0;
+    const { bestRoot, bestSize } = largestPeriodic6Component(phase, nz, ny, nx, 1, compId, queue);
+    let pruned = 0;
+    for (let i = 0; i < nTot; i++) {
+      if (phase[i] === 1 && compId[i] !== bestRoot) {
+        phase[i] = 0;
+        pruned++;
+      }
+    }
+    if (Math.abs(targetSolidVox - bestSize) <= Math.max(4, Math.round(0.0005 * nTot)) || pass === 2) break;
+    lambda = fastQuantileCountFloat32(rho1, nTot, Math.min(0.85, (targetSolidVox + pruned) / nTot));
+  }
+
+  const sdfOut = new Float32Array(nTot);
+  for (let i = 0; i < nTot; i++) {
+    sdfOut[i] = (rho1[i] - lambda) * rFib;
+  }
+
+  const coatTarget = Math.min(0.18, Math.max(0.0, Number(binderFrac) || 0.0));
+  if (coatTarget > 1e-4) {
+    const candScores = new Float32Array(nTot);
+    const candIdx = new Int32Array(nTot);
+    let nCand = 0;
+    const maxShellDist = Math.max(2.0, 0.90 * rFib);
+    for (let idx = 0; idx < nTot; idx++) {
+      if (phase[idx] !== 0) continue;
+      const s1 = sdfOut[idx];
+      if (s1 > maxShellDist) continue;
+      const s2 = Math.min(4.5 * rFib, Math.max(0.0, (rho2[idx] - lambda) * rFib));
+      candScores[nCand] = s1 + 0.58 * s2;
+      candIdx[nCand] = idx;
+      nCand++;
+    }
+    const targetCoatVox = Math.round(coatTarget * nTot);
+    const visited = new Uint8Array(nTot);
+    let wantCoat = Math.min(nCand, targetCoatVox);
+    if (nCand > 0 && wantCoat > 0) {
       const sdfAct = new Float32Array(sdfOut);
-      const q = Math.min(1.0, desired / shellCount);
-      const thr = approximateQuantileFloat32(neckField, shellMask, q);
-      for (let i = 0; i < nTot; i++) {
-        if (!shellMask[i]) continue;
-        const bndSdf = neckField[i] - thr;
-        if (bndSdf < sdfOut[i]) sdfOut[i] = bndSdf;
-        if (bndSdf <= 0.0) phase[i] = 2;
+      let thr = 0.0;
+      for (let pass = 0; pass < 2; pass++) {
+        thr = fastQuantileCountFloat32(candScores, nCand, Math.min(1.0, wantCoat / nCand));
+        for (let k = 0; k < nCand; k++) phase[candIdx[k]] = candScores[k] <= thr ? 2 : 0;
+        const { kept, pruned } = pruneUnattachedPhase2Periodic(phase, nz, ny, nx, visited, queue);
+        if (Math.abs(targetCoatVox - kept) <= Math.max(4, Math.round(0.001 * nTot)) || pass === 1) break;
+        wantCoat = Math.min(nCand, targetCoatVox + pruned);
+      }
+      for (let k = 0; k < nCand; k++) {
+        const idx = candIdx[k];
+        if (phase[idx] === 2) {
+          const bndSdf = Math.min(-0.05, candScores[k] - thr);
+          if (bndSdf < sdfOut[idx]) sdfOut[idx] = bndSdf;
+        }
       }
       phase.sdfActive = sdfAct;
     }
   }
 
   phase.sdf = sdfOut;
+  if (wantPseudoXct) {
+    phase.rawVol = synthesizePseudoXctGreyscale3D(phase, sdfOut, nz, ny, nx, seed);
+  }
+  phase.genMs = Math.round(_nowMs() - tStart);
   return phase;
 }
 
-export function generateCalenderedCathode3D({
+/**
+ * Shared Periodic Jammed DEM + True Z-Calendering + Disjoint Laguerre Flat-Contact Facets + Patchy Floc CBD.
+ */
+function generateCalenderedGranularCore3D({
   nz = 64,
   ny = 64,
   nx = 64,
-  porosity = 0.35,
-  binderFrac = 0.12,
+  porosity = null,
+  uncalenderedPorosity = null,
+  calenderStrain = 0.20,
+  binderFrac = null,
+  binderSolidShare = null,
   d50Um = 10.0,
   voxUm = 1.65,
-  calenderStrain = 0.12,
+  aspectOb = 1.0,
+  wantPseudoXct = true,
   seed = 108
 } = {}) {
+  const tStart = _nowMs();
   const { unif, randn } = makeRng(seed);
+  const strain = Math.max(0.0, Math.min(0.42, Number(calenderStrain) || 0.0));
+  const Lx = nx, Ly = ny, Lz = nz;
+  const Lz0 = Lz / (1.0 - strain);
   const nTot = nz * ny * nx;
-  const poreTarget = Math.min(0.76, Math.max(0.14, Number(porosity) || 0.35));
-  const solidTotal = 1.0 - poreTarget;
-  const binderTarget = Math.min(solidTotal * 0.42, Math.max(0.0, Number(binderFrac) || 0.0));
-  const activeTarget = Math.max(0.10, solidTotal - binderTarget);
 
-  const rMed = Math.max(2.4, (d50Um * 0.5) / Math.max(0.2, voxUm));
-  const meanSphereVol = (4.0 / 3.0) * Math.PI * Math.pow(rMed, 3) * 0.92;
-  const poissonVol = -Math.log(Math.max(0.08, 1.0 - activeTarget));
-  const nPart = Math.min(950, Math.max(32, Math.round((1.06 * poissonVol * nTot) / meanSphereVol)));
+  // Resolve conserved reference & calendered phase fractions:
+  // If uncalenderedPorosity is supplied, solid(strain) = (1 - eps_0) / (1 - strain).
+  // Otherwise, legacy `porosity` specifies the achieved porosity at `strain`, corresponding to
+  // solid_0 = (1 - porosity) * (1 - strain).
+  let active0, cbd0, targetActiveFrac, targetCbdFrac;
+  if (uncalenderedPorosity !== null && uncalenderedPorosity !== undefined) {
+    const eps0 = Math.min(0.78, Math.max(0.25, Number(uncalenderedPorosity)));
+    const solid0 = 1.0 - eps0;
+    const share = (binderSolidShare !== null && binderSolidShare !== undefined)
+      ? Math.min(0.42, Math.max(0.0, Number(binderSolidShare)))
+      : (binderFrac !== null && binderFrac !== undefined
+        ? Math.min(0.42, Math.max(0.0, Number(binderFrac)) / Math.max(1e-6, solid0))
+        : (aspectOb > 1.2 ? 0.08 : 0.16));
+    active0 = solid0 * (1.0 - share);
+    cbd0 = solid0 * share;
+    targetActiveFrac = Math.min(0.88, active0 / (1.0 - strain));
+    targetCbdFrac = Math.min(0.92 - targetActiveFrac, cbd0 / (1.0 - strain));
+  } else {
+    const poreTarget = Math.min(0.76, Math.max(0.14, Number(porosity ?? 0.35)));
+    const solidAtStrain = 1.0 - poreTarget;
+    const cbdAtStrain = (binderSolidShare !== null && binderSolidShare !== undefined)
+      ? solidAtStrain * Math.min(0.42, Math.max(0.0, Number(binderSolidShare)))
+      : Math.min(solidAtStrain * 0.42, Math.max(0.0, Number(binderFrac ?? 0.12)));
+    targetActiveFrac = Math.max(0.08, solidAtStrain - cbdAtStrain);
+    targetCbdFrac = Math.max(0.0, cbdAtStrain);
+    active0 = targetActiveFrac * (1.0 - strain);
+    cbd0 = targetCbdFrac * (1.0 - strain);
+  }
+  const targetActiveVox = Math.round(targetActiveFrac * nTot);
+  const targetCbdVox = Math.round(targetCbdFrac * nTot);
 
+  const rMedVox = Math.max(2.2, (d50Um * 0.5) / Math.max(0.2, voxUm));
+  const vol0 = Lx * Ly * Lz0;
+  const targetActVol0 = active0 * vol0;
+  const radii = [];
+  const normals = [];
+  let sumVol = 0.0;
+
+  while (sumVol < targetActVol0 && radii.length < 15000) {
+    const isFine = (radii.length % 4 === 0);
+    const s = isFine ? Math.exp(-0.28 + randn() * 0.14) : Math.exp(0.05 + randn() * 0.16);
+    const rEq = rMedVox * Math.min(1.45, Math.max(0.55, s));
+    const v = (4.0 / 3.0) * Math.PI * rEq * rEq * rEq;
+    if (sumVol + v > targetActVol0 * 1.015 && radii.length > 12) break;
+    radii.push(rEq);
+    // Inverse-transpose normal transformation n <- F^-T n_0 under F = diag(1 - strain, 1, 1)
+    const tilt0 = (aspectOb > 1.2 ? 0.55 : 1.57) * randn();
+    const phi0 = unif() * Math.PI * 2.0;
+    const nz0 = Math.cos(tilt0) / (1.0 - strain);
+    const ny0 = Math.sin(tilt0) * Math.sin(phi0);
+    const nx0 = Math.sin(tilt0) * Math.cos(phi0);
+    const nNorm = Math.hypot(nz0, ny0, nx0) + 1e-12;
+    normals.push(nz0 / nNorm, ny0 / nNorm, nx0 / nNorm);
+    sumVol += v;
+  }
+
+  const nPart = radii.length;
+  const normArr = new Float64Array(normals);
+  const vScale = Math.cbrt(targetActVol0 / Math.max(1e-9, sumVol));
+  const rad = new Float64Array(nPart);
+  let rMax = 0.0;
+  for (let i = 0; i < nPart; i++) {
+    rad[i] = radii[i] * vScale;
+    if (rad[i] > rMax) rMax = rad[i];
+  }
+
+  // Stratified shuffled periodic lattice placement (homogeneous across octants, zero void caverns)
   const cz = new Float64Array(nPart);
   const cy = new Float64Array(nPart);
   const cx = new Float64Array(nPart);
-  const rad = new Float64Array(nPart);
-  const pPhase = new Float64Array(nPart);
-  const aspectX = new Float64Array(nPart);
-  const aspectY = new Float64Array(nPart);
+  const gSide = Math.max(1, Math.ceil(Math.cbrt(nPart)));
+  const totalCells = gSide * gSide * gSide;
+  const order = new Int32Array(totalCells);
+  for (let k = 0; k < totalCells; k++) order[k] = k;
+  for (let k = totalCells - 1; k > 0; k--) {
+    const j = Math.floor(unif() * (k + 1));
+    const tmp = order[k]; order[k] = order[j]; order[j] = tmp;
+  }
+  for (let i = 0; i < nPart; i++) {
+    const cell = order[i % totalCells];
+    const iz = (cell / (gSide * gSide)) | 0;
+    const iy = ((cell / gSide) | 0) % gSide;
+    const ix = cell % gSide;
+    cz[i] = ((iz + 0.15 + 0.70 * unif()) / gSide) * Lz0;
+    cy[i] = ((iy + 0.15 + 0.70 * unif()) / gSide) * Ly;
+    cx[i] = ((ix + 0.15 + 0.70 * unif()) / gSide) * Lx;
+  }
+
+  function buildCellList(boxZ, rSearch) {
+    const gz = Math.max(1, Math.floor(boxZ / rSearch));
+    const gy = Math.max(1, Math.floor(Ly / rSearch));
+    const gx = Math.max(1, Math.floor(Lx / rSearch));
+    const head = new Int32Array(gz * gy * gx);
+    head.fill(-1);
+    const next = new Int32Array(nPart);
+    for (let i = 0; i < nPart; i++) {
+      const iz = Math.min(gz - 1, Math.max(0, ((cz[i] / boxZ) * gz) | 0));
+      const iy = Math.min(gy - 1, Math.max(0, ((cy[i] / Ly) * gy) | 0));
+      const ix = Math.min(gx - 1, Math.max(0, ((cx[i] / Lx) * gx) | 0));
+      const c = (iz * gy + iy) * gx + ix;
+      next[i] = head[c];
+      head[c] = i;
+    }
+    return { gz, gy, gx, head, next };
+  }
+
+  function relaxPeriodicDEM(boxZ, steps, overlapTolFrac) {
+    const rSearch = Math.max(3.0, 2.15 * rMax * Math.cbrt(aspectOb));
+    const fz = new Float64Array(nPart);
+    const fy = new Float64Array(nPart);
+    const fx = new Float64Array(nPart);
+    const zMetric = aspectOb > 1.2 ? 1.35 : 1.0;
+    const xyMetric = aspectOb > 1.2 ? 0.86 : 1.0;
+
+    for (let st = 0; st < steps; st++) {
+      const { gz, gy, gx, head, next } = buildCellList(boxZ, rSearch);
+      fz.fill(0); fy.fill(0); fx.fill(0);
+      for (let iz = 0; iz < gz; iz++) {
+        for (let iy = 0; iy < gy; iy++) {
+          for (let ix = 0; ix < gx; ix++) {
+            const cA = (iz * gy + iy) * gx + ix;
+            for (let dzc = -1; dzc <= 1; dzc++) {
+              if (gz === 1 && dzc !== 0) continue;
+              if (gz === 2 && dzc === -1) continue;
+              const jz = (iz + dzc + gz) % gz;
+              for (let dyc = -1; dyc <= 1; dyc++) {
+                if (gy === 1 && dyc !== 0) continue;
+                if (gy === 2 && dyc === -1) continue;
+                const jy = (iy + dyc + gy) % gy;
+                for (let dxc = -1; dxc <= 1; dxc++) {
+                  if (gx === 1 && dxc !== 0) continue;
+                  if (gx === 2 && dxc === -1) continue;
+                  const jx = (ix + dxc + gx) % gx;
+                  const cB = (jz * gy + jy) * gx + jx;
+                  if (cB < cA) continue;
+                  for (let i = head[cA]; i !== -1; i = next[i]) {
+                    for (let j = (cA === cB ? next[i] : head[cB]); j !== -1; j = next[j]) {
+                      const dz = pbcDelta(cz[i] - cz[j], boxZ);
+                      const dy = pbcDelta(cy[i] - cy[j], Ly);
+                      const dx = pbcDelta(cx[i] - cx[j], Lx);
+                      const dEff = Math.hypot(dz * zMetric, dy * xyMetric, dx * xyMetric) + 1e-9;
+                      const rSum = (rad[i] + rad[j]) * (1.0 - overlapTolFrac);
+                      if (dEff < rSum) {
+                        const push = (0.34 * (rSum - dEff)) / dEff;
+                        fz[i] += dz * push; fy[i] += dy * push; fx[i] += dx * push;
+                        fz[j] -= dz * push; fy[j] -= dy * push; fx[j] -= dx * push;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      for (let i = 0; i < nPart; i++) {
+        cz[i] = ((cz[i] + Math.max(-1.5, Math.min(1.5, fz[i]))) % boxZ + boxZ) % boxZ;
+        cy[i] = ((cy[i] + Math.max(-1.5, Math.min(1.5, fy[i]))) % Ly + Ly) % Ly;
+        cx[i] = ((cx[i] + Math.max(-1.5, Math.min(1.5, fx[i]))) % Lx + Lx) % Lx;
+      }
+    }
+  }
+
+  // 1. Uncalendered bed relaxation -> 2. Z-calendering z_i <- z_i*(1 - strain) -> 3. Jammed overlap relaxation
+  relaxPeriodicDEM(Lz0, 16, 0.015);
+  for (let i = 0; i < nPart; i++) cz[i] *= (1.0 - strain);
+  relaxPeriodicDEM(Lz, 22, 0.025 + 0.22 * strain);
+
+  // 4. Seat any under-coordinated rattler onto its nearest neighbour
+  const rSearchNb = Math.max(3.5, 2.5 * rMax * Math.cbrt(aspectOb));
+  {
+    const { gz, gy, gx, head, next } = buildCellList(Lz, rSearchNb);
+    for (let i = 0; i < nPart; i++) {
+      const iz = Math.min(gz - 1, Math.max(0, ((cz[i] / Lz) * gz) | 0));
+      const iy = Math.min(gy - 1, Math.max(0, ((cy[i] / Ly) * gy) | 0));
+      const ix = Math.min(gx - 1, Math.max(0, ((cx[i] / Lx) * gx) | 0));
+      let bestGap = 1e9, bestJ = -1;
+      for (let dzc = -1; dzc <= 1; dzc++) {
+        if (gz === 1 && dzc !== 0) continue;
+        if (gz === 2 && dzc === -1) continue;
+        const jz = (iz + dzc + gz) % gz;
+        for (let dyc = -1; dyc <= 1; dyc++) {
+          if (gy === 1 && dyc !== 0) continue;
+          if (gy === 2 && dyc === -1) continue;
+          const jy = (iy + dyc + gy) % gy;
+          for (let dxc = -1; dxc <= 1; dxc++) {
+            if (gx === 1 && dxc !== 0) continue;
+            if (gx === 2 && dxc === -1) continue;
+            const jx = (ix + dxc + gx) % gx;
+            for (let j = head[(jz * gy + jy) * gx + jx]; j !== -1; j = next[j]) {
+              if (j === i) continue;
+              const dz = pbcDelta(cz[j] - cz[i], Lz);
+              const dy = pbcDelta(cy[j] - cy[i], Ly);
+              const dx = pbcDelta(cx[j] - cx[i], Lx);
+              const gap = Math.hypot(dz, dy, dx) - (rad[i] + rad[j]);
+              if (gap < bestGap) { bestGap = gap; bestJ = j; }
+            }
+          }
+        }
+      }
+      if (bestGap > -0.22 && bestJ >= 0) {
+        const dz = pbcDelta(cz[bestJ] - cz[i], Lz);
+        const dy = pbcDelta(cy[bestJ] - cy[i], Ly);
+        const dx = pbcDelta(cx[bestJ] - cx[i], Lx);
+        const d = Math.hypot(dz, dy, dx) + 1e-9;
+        const shift = bestGap + 0.26;
+        cz[i] = ((cz[i] + (dz / d) * shift) % Lz + Lz) % Lz;
+        cy[i] = ((cy[i] + (dy / d) * shift) % Ly + Ly) % Ly;
+        cx[i] = ((cx[i] + (dx / d) * shift) % Lx + Lx) % Lx;
+      }
+    }
+  }
+
+  // 5. Disjoint Laguerre Power-Diagram Cell Assignment + Tight Oblate AABB
+  const power1 = new Float32Array(nTot);
+  const power2 = new Float32Array(nTot);
+  const rho1 = new Float32Array(nTot);
+  const rho2 = new Float32Array(nTot);
+  const rOwn = new Float32Array(nTot);
+  power1.fill(1e9); power2.fill(1e9);
+  rho1.fill(32.0); rho2.fill(32.0);
+
+  const isOblate = aspectOb > 1.05;
+  const obShort = Math.pow(aspectOb, 2.0 / 3.0);
+  const obLong = 1.0 / Math.pow(aspectOb, 1.0 / 3.0);
+  const maxStretch = isOblate ? (1.0 / obLong) : 1.0;
 
   for (let i = 0; i < nPart; i++) {
-    // Realistic bimodal/lognormal NMC811 secondary particle size distribution (coarse + interstitial fines)
-    const isFine = (i % 4 === 0);
-    const scale = isFine ? Math.exp(-0.34 + randn() * 0.14) : Math.exp(0.06 + randn() * 0.18);
-    rad[i] = rMed * Math.min(1.52, Math.max(0.52, scale));
-    cz[i] = unif() * nz;
-    cy[i] = unif() * ny;
-    cx[i] = unif() * nx;
-    pPhase[i] = unif() * 6.283185;
-    aspectX[i] = 0.94 + 0.12 * unif();
-    aspectY[i] = 0.94 + 0.12 * unif();
-  }
-
-  // Hard-ceramic contact-jamming sphere relaxation (~4% contact neck overlap so spheres stay crisp & round, NOT fused blobs)
-  const dzDisp = new Float64Array(nPart);
-  const dyDisp = new Float64Array(nPart);
-  const dxDisp = new Float64Array(nPart);
-  for (let step = 0; step < 22; step++) {
-    dzDisp.fill(0); dyDisp.fill(0); dxDisp.fill(0);
-    for (let i = 0; i < nPart; i++) {
-      let bestGap = 1e9, bestJ = -1;
-      for (let j = 0; j < nPart; j++) {
-        if (i === j) continue;
-        const dz = cz[i] - cz[j], dy = cy[i] - cy[j], dx = cx[i] - cx[j];
-        const dist = Math.sqrt(dz * dz + dy * dy + dx * dx) + 1e-9;
-        const rSum = rad[i] + rad[j];
-        const ov = 0.955 * rSum - dist;
-        if (ov > 0) {
-          const f = (0.32 * ov) / dist;
-          dzDisp[i] += dz * f; dyDisp[i] += dy * f; dxDisp[i] += dx * f;
-        }
-        const gap = dist - 0.975 * rSum;
-        if (gap < bestGap) { bestGap = gap; bestJ = j; }
-      }
-      if (bestGap > 0 && bestJ >= 0) {
-        const dz = cz[bestJ] - cz[i], dy = cy[bestJ] - cy[i], dx = cx[bestJ] - cx[i];
-        const dist = Math.sqrt(dz * dz + dy * dy + dx * dx) + 1e-9;
-        const pull = Math.min(bestGap, 1.45) / dist;
-        dzDisp[i] += dz * pull; dyDisp[i] += dy * pull; dxDisp[i] += dx * pull;
-      }
+    const Ri = rad[i];
+    const Ri2 = Ri * Ri;
+    const invRi = 1.0 / Ri;
+    const nzU = normArr[3 * i], nyU = normArr[3 * i + 1], nxU = normArr[3 * i + 2];
+    let reachZ, reachY, reachX;
+    if (isOblate) {
+      const aLong = Ri * maxStretch * 1.18 + 2.0;
+      const aShort = (Ri / obShort) * 1.18 + 2.0;
+      reachZ = Math.ceil(Math.hypot(nzU * aShort, Math.sqrt(Math.max(0.0, 1.0 - nzU * nzU)) * aLong));
+      reachY = Math.ceil(Math.hypot(nyU * aShort, Math.sqrt(Math.max(0.0, 1.0 - nyU * nyU)) * aLong));
+      reachX = Math.ceil(Math.hypot(nxU * aShort, Math.sqrt(Math.max(0.0, 1.0 - nxU * nxU)) * aLong));
+    } else {
+      reachZ = reachY = reachX = Math.ceil(Ri * 1.18 + 2.2);
     }
-    for (let i = 0; i < nPart; i++) {
-      cz[i] = Math.min(nz, Math.max(0, cz[i] + dzDisp[i]));
-      cy[i] = Math.min(ny, Math.max(0, cy[i] + dyDisp[i]));
-      cx[i] = Math.min(nx, Math.max(0, cx[i] + dxDisp[i]));
-    }
-  }
 
-  const d1 = new Float32Array(nTot);
-  const d2 = new Float32Array(nTot);
-  d1.fill(32.0);
-  d2.fill(32.0);
-  const zSquash = 1.0 + 0.08 * Math.min(0.45, Math.max(0.0, calenderStrain));
+    const czi = cz[i], cyi = cy[i], cxi = cx[i];
+    const rzi = Math.round(czi), ryi = Math.round(cyi), rxi = Math.round(cxi);
 
-  for (let p = 0; p < nPart; p++) {
-    const pz = cz[p], py = cy[p], px = cx[p], rp = rad[p];
-    const ph0 = pPhase[p], ax = aspectX[p], ay = aspectY[p];
-    const pad = Math.ceil(rp * 1.25 + 2.4);
-    const z0 = Math.max(0, Math.floor(pz) - pad), z1 = Math.min(nz - 1, Math.ceil(pz) + pad);
-    const y0 = Math.max(0, Math.floor(py) - pad), y1 = Math.min(ny - 1, Math.ceil(py) + pad);
-    const x0 = Math.max(0, Math.floor(px) - pad), x1 = Math.min(nx - 1, Math.ceil(px) + pad);
-    for (let z = z0; z <= z1; z++) {
-      const rz = (z - pz) * zSquash;
-      const rz2 = rz * rz;
+    for (let oz = -reachZ; oz <= reachZ; oz++) {
+      const z = ((rzi + oz) % nz + nz) % nz;
+      const dz = (rzi + oz + 0.5) - czi;
+      const dz2 = dz * dz;
       const zOff = z * ny * nx;
-      for (let y = y0; y <= y1; y++) {
-        const ry = (y - py) * ay;
-        const rzy2 = rz2 + ry * ry;
+      for (let oy = -reachY; oy <= reachY; oy++) {
+        const y = ((ryi + oy) % ny + ny) % ny;
+        const dy = (ryi + oy + 0.5) - cyi;
+        const dzy2 = dz2 + dy * dy;
         const yOff = zOff + y * nx;
-        for (let x = x0; x <= x1; x++) {
-          const rx = (x - px) * ax;
-          const r = Math.sqrt(rzy2 + rx * rx) + 1e-6;
-          // Fine primary-crystallite facet texture (~2.2% of radius) preserving spherical NMC secondary morphology
-          const nxu = rx / r, nyu = ry / r, nzu = rz / r;
-          const rough = 0.022 * rp * (
-            Math.sin(5.1 * nxu + ph0) * Math.cos(5.3 * nyu - ph0) +
-            0.5 * Math.sin(7.3 * nzu + 1.7 * ph0)
-          );
-          const sdf = r - (rp + rough);
+        const dotZY = dz * nzU + dy * nyU;
+        for (let ox = -reachX; ox <= reachX; ox++) {
+          const x = ((rxi + ox) % nx + nx) % nx;
+          const dx = (rxi + ox + 0.5) - cxi;
+          let r2;
+          if (isOblate) {
+            const dotN = dotZY + dx * nxU;
+            const pz = dz - dotN * nzU, py = dy - dotN * nyU, px = dx - dotN * nxU;
+            r2 = (dotN * obShort) * (dotN * obShort) + (pz * pz + py * py + px * px) * (obLong * obLong);
+          } else {
+            r2 = dzy2 + dx * dx;
+          }
+          const pwr = r2 - Ri2;
           const idx = yOff + x;
-          if (sdf < d1[idx]) {
-            d2[idx] = d1[idx];
-            d1[idx] = sdf;
-          } else if (sdf < d2[idx]) {
-            d2[idx] = sdf;
+          if (pwr < power1[idx]) {
+            power2[idx] = power1[idx];
+            rho2[idx] = rho1[idx];
+            power1[idx] = pwr;
+            rho1[idx] = Math.sqrt(r2) * invRi;
+            rOwn[idx] = Ri;
+          } else if (pwr < power2[idx]) {
+            power2[idx] = pwr;
+            rho2[idx] = Math.sqrt(r2) * invRi;
           }
         }
       }
     }
   }
 
-  const actThresh = approximateQuantileFloat32(d1, null, activeTarget);
+  // 6. Two-pass post-pruning mass conservation for active solid (`phase === 1`)
   const phase = new Uint8Array(nTot);
+  const compId = new Int32Array(nTot);
+  const queue = new Int32Array(nTot);
+  let lambda = fastQuantileCountFloat32(rho1, nTot, targetActiveFrac);
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < nTot; i++) phase[i] = rho1[i] <= lambda ? 1 : 0;
+    const { bestRoot, bestSize } = largestPeriodic6Component(phase, nz, ny, nx, 1, compId, queue);
+    let prunedSolid = 0;
+    for (let i = 0; i < nTot; i++) {
+      if (phase[i] === 1 && compId[i] !== bestRoot) {
+        phase[i] = 0;
+        prunedSolid++;
+      }
+    }
+    if (Math.abs(targetActiveVox - bestSize) <= Math.max(4, Math.round(0.0005 * nTot)) || pass === 1) break;
+    const adjFrac = Math.min(0.92, (targetActiveVox + prunedSolid) / nTot);
+    lambda = fastQuantileCountFloat32(rho1, nTot, adjFrac);
+  }
+
   const sdfOut = new Float32Array(nTot);
   const sdfActive = new Float32Array(nTot);
   for (let i = 0; i < nTot; i++) {
-    const s = d1[i] - actThresh;
-    sdfOut[i] = s;
-    if (s <= 0.0) {
-      phase[i] = 1;
-      // Preserve crisp inter-particle grain contact seam where d2 approaches d1 while staying strictly < 0
-      const contactGap = Math.max(0.0, d2[i] - d1[i]);
-      sdfActive[i] = Math.max(s, -0.12 - 0.95 * contactGap);
+    const rRef = rOwn[i] || rMedVox;
+    const sSphere = (rho1[i] - lambda) * rRef;
+    if (phase[i] === 1) {
+      const seam = 0.25 * (power2[i] - power1[i]) / Math.max(1.5, rRef);
+      const sAct = Math.max(sSphere, -0.10 - seam);
+      sdfActive[i] = sAct;
+      sdfOut[i] = sAct;
     } else {
-      sdfActive[i] = s;
+      const sExt = Math.max(0.04, sSphere);
+      sdfActive[i] = sExt;
+      sdfOut[i] = sExt;
     }
   }
 
-  if (binderTarget > 1e-4) {
-    const candMask = new Uint8Array(nTot);
-    const neckBridge = new Float32Array(nTot);
-    const maxNeckReach = Math.max(2.4, 0.72 * rMed);
-    let candCount = 0;
-    for (let i = 0; i < nTot; i++) {
-      if (phase[i] !== 0) continue;
-      const s1 = sdfActive[i];
-      if (s1 > maxNeckReach) continue;
-      candMask[i] = 1;
-      const s2 = Math.min(4.0 * rMed, Math.max(0.0, d2[i] - actThresh));
-      neckBridge[i] = s1 + 0.55 * s2;
-      candCount++;
-    }
-    const desiredBinder = Math.min(candCount, Math.round(binderTarget * nTot));
-    if (desiredBinder > 0 && candCount > 0) {
-      const bndThr = approximateQuantileFloat32(neckBridge, candMask, Math.min(1.0, desiredBinder / candCount));
-      let assigned = 0;
-      for (let i = 0; i < nTot; i++) {
-        if (!candMask[i]) continue;
-        const bndSdf = neckBridge[i] - bndThr;
-        if (bndSdf < sdfOut[i]) sdfOut[i] = bndSdf;
-        if (bndSdf <= 0.0 && assigned < desiredBinder) {
-          phase[i] = 2;
-          assigned++;
+  // 7. Patchy flocculated interstitial CBD (`phase === 2`) with shared Mulberry32 smoothing & 2-pass mass balance
+  if (targetCbdVox > 0) {
+    const { randn: randnFloc } = makeRng((seed >>> 0) ^ 0xa5a55a5a);
+    const floc = new Float32Array(nTot);
+    const tmp = new Float32Array(nTot);
+    for (let k = 0; k < nTot; k++) floc[k] = randnFloc();
+    const xy = ny * nx;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let z = 0; z < nz; z++) {
+        for (let y = 0; y < ny; y++) {
+          const r0 = z * xy + y * nx;
+          for (let x = 0; x < nx; x++) {
+            tmp[r0 + x] = 0.25 * floc[r0 + ((x + nx - 1) % nx)] + 0.5 * floc[r0 + x] + 0.25 * floc[r0 + ((x + 1) % nx)];
+          }
         }
+      }
+      for (let z = 0; z < nz; z++) {
+        const z0 = z * xy;
+        for (let y = 0; y < ny; y++) {
+          const ym = ((y + ny - 1) % ny) * nx, y0 = y * nx, yp = ((y + 1) % ny) * nx;
+          for (let x = 0; x < nx; x++) {
+            floc[z0 + y0 + x] = 0.25 * tmp[z0 + ym + x] + 0.5 * tmp[z0 + y0 + x] + 0.25 * tmp[z0 + yp + x];
+          }
+        }
+      }
+      for (let z = 0; z < nz; z++) {
+        const zm = ((z + nz - 1) % nz) * xy, z0 = z * xy, zp = ((z + 1) % nz) * xy;
+        for (let p = 0; p < xy; p++) {
+          tmp[z0 + p] = 0.25 * floc[zm + p] + 0.5 * floc[z0 + p] + 0.25 * floc[zp + p];
+        }
+      }
+      floc.set(tmp);
+    }
+
+    const candScores = new Float32Array(nTot);
+    const candIdx = new Int32Array(nTot);
+    let nCand = 0;
+    const maxReach = Math.max(2.2, 0.68 * rMedVox);
+    for (let idx = 0; idx < nTot; idx++) {
+      if (phase[idx] !== 0) continue;
+      const s1 = sdfActive[idx];
+      if (s1 > maxReach) continue;
+      const s2 = Math.min(3.5 * rMedVox, Math.max(0.0, (rho2[idx] - lambda) * (rOwn[idx] || rMedVox)));
+      candScores[nCand] = s1 + 0.55 * s2 - 1.85 * floc[idx];
+      candIdx[nCand] = idx;
+      nCand++;
+    }
+
+    const visited = new Uint8Array(nTot);
+    let wantCbd = Math.min(nCand, targetCbdVox);
+    let thr = 0.0;
+    for (let pass = 0; pass < 2 && nCand > 0; pass++) {
+      thr = fastQuantileCountFloat32(candScores, nCand, Math.min(1.0, wantCbd / nCand));
+      for (let k = 0; k < nCand; k++) phase[candIdx[k]] = candScores[k] <= thr ? 2 : 0;
+      const { kept, pruned } = pruneUnattachedPhase2Periodic(phase, nz, ny, nx, visited, queue);
+      if (Math.abs(targetCbdVox - kept) <= Math.max(4, Math.round(0.001 * nTot)) || pass === 1) break;
+      wantCbd = Math.min(nCand, targetCbdVox + pruned);
+    }
+    for (let k = 0; k < nCand; k++) {
+      const idx = candIdx[k];
+      if (phase[idx] === 2) {
+        const bndSdf = Math.min(-0.05, candScores[k] - thr);
+        if (bndSdf < sdfOut[idx]) sdfOut[idx] = bndSdf;
       }
     }
   }
 
   phase.sdf = sdfOut;
   phase.sdfActive = sdfActive;
+  if (wantPseudoXct) {
+    phase.rawVol = synthesizePseudoXctGreyscale3D(phase, sdfOut, nz, ny, nx, seed);
+  }
+  phase.genMs = Math.round(_nowMs() - tStart);
   return phase;
+}
+
+export function generateCalenderedCathode3D(opts = {}) {
+  return generateCalenderedGranularCore3D({
+    nz: 64,
+    ny: 64,
+    nx: 64,
+    d50Um: 10.0,
+    voxUm: 1.65,
+    calenderStrain: 0.18,
+    aspectOb: 1.0,
+    seed: 108,
+    ...opts
+  });
+}
+
+export function generateFlakeGraphiteAnode3D(opts = {}) {
+  return generateCalenderedGranularCore3D({
+    nz: 64,
+    ny: 64,
+    nx: 64,
+    uncalenderedPorosity: opts.porosity === undefined ? (opts.uncalenderedPorosity ?? 0.50) : opts.uncalenderedPorosity,
+    d50Um: 12.5,
+    voxUm: 2.00,
+    calenderStrain: 0.22,
+    binderSolidShare: opts.binderSolidShare ?? (opts.binderFrac === undefined ? 0.08 : null),
+    aspectOb: opts.aspectRatio ?? 2.8,
+    seed: 208,
+    ...opts
+  });
 }
 
 function blurAxis1D(src, dst, nz, ny, nx, axis, sigma) {

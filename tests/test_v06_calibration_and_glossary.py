@@ -127,7 +127,7 @@ const binPhase = Uint8Array.from(cat16.phase, (v) => (v > 0 ? 1 : 0));
 const coarse16 = coarsenPhaseForSms(binPhase, 16, 16, 16, { maxSide: 16 });
 const core16 = solveSmsUnconfinedCore(coarse16.fSolidXYZ, 16, 16, 16, {
   dx: 2.5e-6, youngsModulus: 140e9, poissonRatio: 0.28, appliedStrain: -1.0e-3,
-  voidContrast: 1.0e-4, rtol: 1.0e-4, maxIter: 400
+  voidContrast: 1.0e-4, rtol: 1.0e-4, maxIter: 1500
 });
 
 console.log(JSON.stringify({
@@ -170,7 +170,7 @@ console.log(JSON.stringify({
         solid_phase=(1,),
         void_contrast=1.0e-4,
         rtol=1.0e-4,
-        max_iter=400,
+        max_iter=1500,
         check_converged=False,
     )
     rel_diff_e = abs(res["jsEeffPa"] - float(e_eff_pa)) / max(float(e_eff_pa), 1.0)

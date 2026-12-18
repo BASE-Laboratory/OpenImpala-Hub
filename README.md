@@ -8,7 +8,7 @@ app_port: 7860
 license: bsd-3-clause
 ---
 
-# The OpenImpala Hub (`v0.7.2`)
+# The OpenImpala Hub (`v0.8.0`)
 
 [![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
 [![Layer 4: Service](https://img.shields.io/badge/BASE_Lab-Layer_4_Service-0d9488)](AGENTS.md)
@@ -32,13 +32,13 @@ Developed by the **[BASE Laboratory](https://beamline.science/)** at the Univers
 
 ---
 
-## Key Capabilities (`v0.7.2`)
+## Key Capabilities (`v0.8.0`)
 
 1. **Headline 3D Threshold $\rightarrow \tau(T)$ Sensitivity & Tomogram Certification Workbench**
    - Sweep segmentation thresholds interactively on raw 3D X-ray CT scans (`Full scan 2×` or `Native 1×`) alongside the 3D intensity histogram, cylindrical `r/R` rim cutoff, and dual-ended `X/Y/Z` clip planes, then evaluate a converged `MG-PCG` $\tau_Z(T)$ sensitivity curve across a plausible threshold band `[T - ΔT .. T + ΔT]` to see how segmentation uncertainty propagates into tortuosity factor and pinching throats.
    - Hardware-accelerated WebGL2 (`three.js` + `OrbitControls` + `THREE.Data3DTexture` `GLSL3` volumetric ray-marching, with automatic software fallback) supporting 60 fps orbit, pan, zoom, `Surface` vs `Full volume` (`Thresholded`, `Full X-ray`, `MIP`), 3-category 6-connected pore/void cluster analysis (`Through-connected`, `Boundary-truncated`, and `Enclosed internal voids` in `µm³`), continuous 3D `|J / J₀|` flux fields & converged `-D∇φ` 3D streamlines, Marching Cubes `SSA_mesh` consistency, `SMS` von Mises stress maps, and binary `.STL` (`µm`) export.
 2. **Three Calibrated Sample Sources (`Generate 3D` · `Real XCT` · `Upload`)**
-   - **`Generate 3D`:** Calibrated compressed PAN carbon felt (`45–451 kPa` at `1.30 µm/px`) and 3-phase Li-ion cathodes (`NMC811 / LFP`).
+   - **`Generate 3D` (Shared `Mulberry32` JS/Python Mass-Conserving Periodic DEM & Elastica Engine):** Periodic elastica-draped PAN carbon felt (`45–451 kPa`, calibrated to DLS `I12`), mass-conserving calendered 3-phase Li-ion cathodes (`NMC811 / LFP` with disjoint Laguerre flat contact facets & patchy floc `CBD`), and calendered oblate-platelet Flake Graphite Li-ion anodes ($\mathbf{n} \propto \mathbf{F}^{-T}\mathbf{n}_0$ alignment + negative-electrode `BPX v1.0` export), each paired with a synthetic 8-bit `Pseudo-XCT` forward attenuation volume.
    - **`Real XCT` (Curated OME-Zarr v0.4 Library, `radial_ring_r2 < 0.08`):**
      - **Diamond Light Source `I12` Virgin PAN Carbon Felt (`451 kPa` @ `1.30 µm/px`, Optical Module 4, `128 × 192 × 192`, 3D Paganin + tubular axial-closed `labels/phase`)**
      - **Commercial Cracked Polycrystalline NMC Li-Ion Cathode Nano-CT (`0.26 µm/px`, `96 × 176 × 192`, Zenodo [`10.5281/zenodo.12633623`](https://doi.org/10.5281/zenodo.12633623), Tang et al., *Nat. Commun.* 16, 11293 (2025))**
